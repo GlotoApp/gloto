@@ -326,6 +326,7 @@ const formatDateTime = (value) => {
 const OrderStatusSelect = memo(
   ({
     orden,
+    publicCourierEnabled,
     showDeliveryStatus,
     statusClass,
     onStatusChange,
@@ -334,6 +335,7 @@ const OrderStatusSelect = memo(
     const [updating, setUpdating] = useState(false);
     const useDeliveryValue =
       orden.metodoEntrega === "domicilio" &&
+      publicCourierEnabled &&
       orden.status === "despachado" &&
       Boolean(orden.deliveryStatus);
     const rawValue = useDeliveryValue
@@ -357,7 +359,8 @@ const OrderStatusSelect = memo(
       ? `delivery_${rawValue}`
       : normalizedOrderValue;
     const isDeliveryOrder = orden.metodoEntrega === "domicilio";
-    const options = isDeliveryOrder
+    const showDeliveryOptions = isDeliveryOrder && publicCourierEnabled;
+    const options = showDeliveryOptions
       ? [...ORDER_STATUS_OPTIONS, ...DELIVERY_STATUS_OPTIONS]
       : ORDER_STATUS_OPTIONS;
 
@@ -417,7 +420,7 @@ const OrderStatusSelect = memo(
               </option>
             ))}
           </optgroup>
-          {isDeliveryOrder && (
+          {showDeliveryOptions && (
             <optgroup label="Estado de domicilio">
               {DELIVERY_STATUS_OPTIONS.map((option) => (
                 <option
@@ -459,6 +462,7 @@ const OrderCard = memo(
     onStatusChange,
     onStatusBlocked,
     canDelete,
+    publicCourierEnabled,
     autoOpen = false,
   }) => {
     const [isOpen, setIsOpen] = useState(autoOpen);
@@ -549,6 +553,7 @@ const OrderCard = memo(
     const config = ORIGEN_CONFIG[orden.origen || "pos"];
     const Icon = config.icon;
     const showDeliveryStatus =
+      publicCourierEnabled &&
       orden.metodoEntrega === "domicilio" &&
       orden.status === "despachado" &&
       Boolean(orden.deliveryStatus);
@@ -615,6 +620,7 @@ const OrderCard = memo(
               </span>
               <OrderStatusSelect
                 orden={orden}
+                publicCourierEnabled={publicCourierEnabled}
                 showDeliveryStatus={showDeliveryStatus}
                 statusClass={statusClass}
                 onStatusChange={onStatusChange}
@@ -656,6 +662,7 @@ const OrderCard = memo(
             <div className="col-span-2 flex justify-end items-center gap-2">
               <OrderStatusSelect
                 orden={orden}
+                publicCourierEnabled={publicCourierEnabled}
                 showDeliveryStatus={showDeliveryStatus}
                 statusClass={statusClass}
                 onStatusChange={onStatusChange}
@@ -1647,6 +1654,7 @@ const Ordenes = () => {
     address: "",
     phone: "",
   });
+  const [publicCourierEnabled, setPublicCourierEnabled] = useState(true);
   const businessIdRef = useRef(null);
 
   useEffect(() => {
@@ -1718,7 +1726,7 @@ const Ordenes = () => {
             .maybeSingle(),
           supabase
             .from("business_info")
-            .select("address,whatsapp_phone")
+            .select("address,whatsapp_phone,public_courier_enabled")
             .eq("business_id", profile.business_id)
             .maybeSingle(),
         ]);
@@ -1750,6 +1758,9 @@ const Ordenes = () => {
         address: businessInfoResult.data?.address || "",
         phone: businessInfoResult.data?.whatsapp_phone || "",
       });
+      setPublicCourierEnabled(
+        businessInfoResult.data?.public_courier_enabled !== false,
+      );
 
       businessIdRef.current = profile.business_id;
       const ordersWithUnits = await hydrateOrderItemUnits(data || []);
@@ -2609,6 +2620,9 @@ const Ordenes = () => {
                                         )}
                                       <OrderCard
                                         orden={orden}
+                                        publicCourierEnabled={
+                                          publicCourierEnabled
+                                        }
                                         autoOpen={
                                           String(orden.id) ===
                                           String(notificationOrderId)

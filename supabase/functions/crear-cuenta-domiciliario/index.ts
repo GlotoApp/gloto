@@ -52,6 +52,15 @@ Deno.serve(async (request: Request) => {
     });
   }
 
+  const getCourierManagementPlanAccess = async () => {
+    const { data, error } = await callerClient.rpc("get_business_plan_access");
+    const planCode = String(data?.plan_code || "").trim().toLowerCase();
+    return {
+      error,
+      allowed: planCode === "pro" || planCode === "premium",
+    };
+  };
+
   const adminClient = createClient(supabaseUrl, serviceRoleKey, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
@@ -86,6 +95,82 @@ Deno.serve(async (request: Request) => {
   const requestedAction =
     typeof body.action === "string" ? body.action.trim().toLowerCase() : "create";
   const action = requestedAction === "delete" ? "unlink" : requestedAction;
+  if (action === "set-courier-portal-enabled") {
+    if (typeof body.enabled !== "boolean") {
+      return jsonResponse(400, {
+        error: "Indica si el portal de domiciliarios estará activo.",
+      });
+    }
+
+    const { error: planError, allowed: canManageCouriers } =
+      await getCourierManagementPlanAccess();
+    if (planError) {
+      console.error("No se pudo verificar el plan para domicilios:", planError);
+      return jsonResponse(500, {
+        error: "No se pudo verificar el plan para configurar los domicilios.",
+      });
+    }
+
+    const { error: settingsError } = await adminClient
+      .from("business_info")
+      .upsert({
+        business_id: callerProfile.business_id,
+        public_courier_enabled: body.enabled,
+      }, { onConflict: "business_id" });
+    if (settingsError) {
+      console.error("No se pudo cambiar el portal de domiciliarios:", settingsError);
+      return jsonResponse(500, {
+        error: "No se pudo cambiar el portal de domiciliarios.",
+      });
+    }
+
+    const { error: employeesError } = await adminClient
+      .from("employees")
+      .update({
+        store_orders_enabled: body.enabled && canManageCouriers,
+        store_order_priority_enabled: body.enabled && canManageCouriers,
+      })
+      .eq("business_id", callerProfile.business_id)
+      .ilike("area", "%domiciliario%");
+    if (employeesError) {
+      console.error("No se pudo actualizar los domiciliarios de la tienda:", employeesError);
+      return jsonResponse(500, {
+        error: "Se cambió el portal, pero no se pudieron actualizar todos los domiciliarios.",
+      });
+    }
+
+    return jsonResponse(200, {
+      success: true,
+      action,
+      enabled: body.enabled,
+    });
+  }
+
+  const courierManagementActions = [
+    "lookup-by-cedula",
+    "link-by-cedula",
+    "account-emails",
+    "set-store-orders-enabled",
+    "set-store-order-priority",
+    "reset",
+    "unlink",
+    "create",
+  ];
+  if (courierManagementActions.includes(action)) {
+    const { error: planError, allowed } = await getCourierManagementPlanAccess();
+    if (planError) {
+      console.error("No se pudo verificar el plan para administrar domiciliarios:", planError);
+      return jsonResponse(500, {
+        error: "No se pudo verificar el plan para administrar domiciliarios.",
+      });
+    }
+    if (!allowed) {
+      return jsonResponse(403, {
+        error: "Vincular y administrar domiciliarios propios está disponible en Pro y Premium.",
+      });
+    }
+  }
+
   if (action === "lookup-by-cedula") {
     const cedula = normalizeCedula(body.cedula);
     if (!/^[0-9]{5,15}$/.test(cedula)) {
@@ -438,6 +523,24 @@ Deno.serve(async (request: Request) => {
       return jsonResponse(400, {
         error: "Indica si el domiciliario puede recibir pedidos de la tienda.",
       });
+    }
+    if (body.enabled) {
+      const { data: courierSettings, error: settingsError } = await adminClient
+        .from("business_info")
+        .select("public_courier_enabled")
+        .eq("business_id", callerProfile.business_id)
+        .maybeSingle();
+      if (settingsError) {
+        console.error("No se pudo validar la configuración de domicilios:", settingsError);
+        return jsonResponse(500, {
+          error: "No se pudo validar si los domicilios de la tienda están activos.",
+        });
+      }
+      if (courierSettings?.public_courier_enabled === false) {
+        return jsonResponse(409, {
+          error: "Activa los domicilios de la tienda antes de habilitar a un domiciliario.",
+        });
+      }
     }
     const { data: updatedEmployee, error: updateError } = await adminClient
       .from("employees")

@@ -17,6 +17,7 @@ import {
   PencilRuler,
   CreditCard,
   Banknote,
+  Bike,
   Bell,
   LogOut,
   Moon,
@@ -55,6 +56,7 @@ const Sidebar = ({
   const [inventarioOpen, setInventarioOpen] = useState(false);
   const [ordersOpen, setOrdersOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [courierOpen, setCourierOpen] = useState(false);
   const [finanzasOpen, setFinanzasOpen] = useState(false);
   const [selectedMenuGroup, setSelectedMenuGroup] = useState(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
@@ -295,7 +297,6 @@ const Sidebar = ({
     { name: "Tienda", path: "/pos/configuracion/tienda" },
     { name: "Datos", path: "/pos/configuracion/datos" },
     { name: "Empleados", path: "/pos/configuracion/empleados" },
-    { name: "Mis domiciliarios", path: "/pos/configuracion/domiciliarios" },
     {
       name: "Notificaciones push",
       path: "/pos/configuracion/notificaciones-push",
@@ -303,15 +304,22 @@ const Sidebar = ({
     { name: "Pop pup", path: "/pos/pop-pup" },
     { name: "Impresoras", path: "/pos/configuracion/impresoras" },
   ];
+  const courierSubMenu = [
+    { name: "Domicilios", path: "/pos/domicilios" },
+    { name: "Mis domiciliarios", path: "/pos/mis-domiciliarios" },
+  ];
   const visibleFinanzasSubMenu = finanzasSubMenu.filter((sub) =>
     canAccessPath(sub.path),
   );
   const visibleConfigSubMenu = configSubMenu.filter((sub) =>
     canAccessPath(sub.path) &&
     (sub.path !== "/pos/configuracion/notificaciones-push" ||
-      pushNotificationsAvailable) &&
-    (sub.path !== "/pos/configuracion/domiciliarios" ||
-      hasCourierManagementPlan),
+      pushNotificationsAvailable),
+  );
+  const visibleCourierSubMenu = courierSubMenu.filter(
+    (sub) =>
+      canAccessPath(sub.path) &&
+      (sub.path === "/pos/domicilios" || hasCourierManagementPlan),
   );
 
   useEffect(() => {
@@ -332,6 +340,7 @@ const Sidebar = ({
     setInventarioOpen(false);
     setOrdersOpen(false);
     setConfigOpen(false);
+    setCourierOpen(false);
     setFinanzasOpen(false);
     setSelectedMenuGroup(null);
   }, [isExpanded]);
@@ -363,8 +372,13 @@ const Sidebar = ({
     location.pathname === "/pos/productos" ||
     location.pathname === "/pos/categorias";
   const isConfigSectionActive =
-    location.pathname.startsWith("/pos/configuracion") ||
+    (location.pathname.startsWith("/pos/configuracion") &&
+      location.pathname !== "/pos/configuracion/domiciliarios") ||
     location.pathname === "/pos/pop-pup";
+  const isCourierSectionActive =
+    location.pathname.startsWith("/pos/domicilios") ||
+    location.pathname.startsWith("/pos/mis-domiciliarios") ||
+    location.pathname === "/pos/configuracion/domiciliarios";
   const isFinanzasActive =
     location.pathname.startsWith("/pos/planes") ||
     location.pathname.startsWith("/pos/mi-plan") ||
@@ -390,6 +404,10 @@ const Sidebar = ({
   useEffect(() => {
     if (isConfigSectionActive) setConfigOpen(true);
   }, [isConfigSectionActive]);
+
+  useEffect(() => {
+    if (isCourierSectionActive) setCourierOpen(true);
+  }, [isCourierSectionActive]);
 
   useEffect(() => {
     if (isFinanzasActive) setFinanzasOpen(true);
@@ -854,6 +872,7 @@ const Sidebar = ({
     setInventarioOpen(group === "inventario");
     setOrdersOpen(group === "ordenes");
     setConfigOpen(group === "configuracion");
+    setCourierOpen(group === "domicilios");
     setFinanzasOpen(group === "finanzas");
   };
 
@@ -882,6 +901,10 @@ const Sidebar = ({
 
   const handleToggleClickConfig = (e) => {
     handleSubmenuToggle(e, "configuracion", configOpen);
+  };
+
+  const handleToggleClickCourier = (e) => {
+    handleSubmenuToggle(e, "domicilios", courierOpen);
   };
 
   const handleToggleClickFinanzas = (e) => {
@@ -1485,6 +1508,89 @@ const Sidebar = ({
                               : "scale-y-0 opacity-0 group-hover:scale-y-100 group-hover:opacity-50"
                           }`}
                         />
+                        {sub.name}
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {visibleCourierSubMenu.length > 0 && (
+            <div className="flex flex-col transition-all duration-300">
+              <button
+                onClick={handleToggleClickCourier}
+                className={`group relative flex items-center h-10 rounded-default transition-all duration-300 w-full ${
+                  isExpanded ? "px-3 gap-3" : "justify-center px-0 gap-0"
+                } ${
+                  isCourierSectionActive
+                    ? "text-primary"
+                    : "text-on-surface-variant hover:text-on-surface hover:bg-surface-hover"
+                }`}
+              >
+                <span
+                  className={`absolute left-0 w-1 h-6 rounded-r-full bg-primary-container transition-all duration-300 ${
+                    isCourierSectionActive
+                      ? "scale-y-100 opacity-100"
+                      : "scale-y-0 opacity-0 group-hover:scale-y-100 group-hover:opacity-50 group-hover:bg-primary"
+                  }`}
+                />
+                <div
+                  className={`flex items-center justify-center flex-shrink-0 w-5 h-5 transition-transform duration-300 ${
+                    !isExpanded && "group-hover:scale-110"
+                  } ${
+                    isCourierSectionActive
+                      ? "text-primary-container"
+                      : "group-hover:text-on-surface"
+                  }`}
+                >
+                  <Bike
+                    size={20}
+                    strokeWidth={isCourierSectionActive ? 2.5 : 2}
+                  />
+                </div>
+                <span
+                  className={`font-label-caps text-xs font-bold uppercase tracking-tight truncate text-left transition-all duration-300 ${
+                    isCourierSectionActive ? "text-primary-container" : ""
+                  } ${
+                    isExpanded
+                      ? "flex-1 opacity-100 translate-x-0"
+                      : "flex-none opacity-0 -translate-x-4 pointer-events-none w-0"
+                  }`}
+                >
+                  Reparto
+                </span>
+                {isExpanded && (
+                  <ChevronDown
+                    size={14}
+                    className={`text-primary/50 transition-transform ${
+                      courierOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                )}
+                {!isExpanded && (
+                  <div className="fixed left-20 ml-2 px-3 py-1 bg-primary-container text-on-primary text-[10px] font-label-caps font-black uppercase tracking-widest rounded opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity whitespace-nowrap z-[100] shadow-lg shadow-background">
+                    Reparto
+                  </div>
+                )}
+              </button>
+
+              {courierOpen && isExpanded && (
+                <div className="mt-1 ml-5 flex flex-col border-l border-white/30 space-y-0.5 pl-2 animate-in slide-in-from-top-2 duration-300">
+                  {visibleCourierSubMenu.map((sub) => {
+                    const isSubActive = location.pathname === sub.path;
+                    return (
+                      <Link
+                        key={sub.path}
+                        to={sub.path}
+                        onClick={handleItemClick}
+                        className={`rounded-default px-2 py-1.5 font-label-caps text-[11px] font-bold uppercase tracking-tight ${
+                          isSubActive
+                            ? "bg-primary-container/10 text-primary"
+                            : "text-on-surface-variant hover:text-on-surface hover:bg-surface-hover"
+                        }`}
+                      >
                         {sub.name}
                       </Link>
                     );

@@ -795,9 +795,8 @@ const MisDomiciliarios = () => {
           </p>
           <h2 className="mt-1 text-xl font-black text-white">Mis domiciliarios</h2>
           <p className="mt-1 max-w-2xl text-xs leading-5 text-neutral-500">
-            Registra sus datos y documentos. Mientras el vínculo esté activo,
-            los domiciliarios conectados tienen prioridad en los pedidos de tu
-            tienda. Al pausarlo, conservan su acceso a los pedidos públicos.
+            Administra quién recibe las ofertas de tu tienda. Puedes pausar a
+            una persona aquí sin afectar su acceso al portal público.
           </p>
           </div>
         </div>
@@ -831,10 +830,13 @@ const MisDomiciliarios = () => {
         </div>
       </header>
 
-      <div className="rounded-xl border border-amber-400/20 bg-amber-400/[0.05] p-4 text-xs leading-5 text-amber-100">
-        Los domiciliarios conectados a tu tienda tienen 10 segundos para aceptar
-        cada pedido con prioridad. Después, queda disponible para domiciliarios
-        públicos.
+      <div className="flex items-start gap-3 rounded-xl border border-violet-400/15 bg-violet-400/[0.04] p-4">
+        <Bike className="mt-0.5 shrink-0 text-violet-300" size={17} />
+        <p className="text-xs leading-5 text-neutral-300">
+          Los domiciliarios activos reciben primero las ofertas de tu tienda
+          durante 10 segundos. Si nadie la acepta, la oferta queda disponible
+          en el portal público.
+        </p>
       </div>
 
       {registrationOpen && (
@@ -1291,22 +1293,63 @@ const MisDomiciliarios = () => {
       )}
 
       <section className="space-y-3">
-        <div>
-          <h3 className="text-sm font-black text-white">Domiciliarios de mi tienda</h3>
-          <p className="mt-1 text-xs text-neutral-500">
-            El interruptor desactiva sus nuevas ofertas privadas de esta tienda.
-            Al eliminarlo, sale del equipo sin perder su cuenta y puede seguir
-            recibiendo ofertas públicas, incluso de tu tienda.
-          </p>
+        <div className="flex flex-wrap items-end justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-black text-white">Equipo de tu tienda</h3>
+            <p className="mt-1 text-xs text-neutral-500">
+              El interruptor controla las nuevas ofertas de esta tienda. Al
+              quitar un vínculo, la cuenta pública de esa persona permanece activa.
+            </p>
+          </div>
+          {!loading && couriers.length > 0 && (
+            <span className="rounded-full border border-white/[0.07] bg-white/[0.03] px-3 py-1 text-[10px] font-bold text-neutral-400">
+              {couriers.length} {couriers.length === 1 ? "domiciliario" : "domiciliarios"}
+            </span>
+          )}
         </div>
         {loading ? (
           <SubLoading label="Cargando domiciliarios" className="py-16" />
         ) : couriers.length === 0 ? (
-          <p className="rounded-xl border border-white/[0.06] bg-neutral-900/30 px-4 py-5 text-xs text-neutral-500">
-            Aún no has registrado domiciliarios para esta tienda.
-          </p>
+          <div className="flex flex-col items-center rounded-2xl border border-dashed border-white/[0.10] bg-neutral-900/20 px-5 py-9 text-center">
+            <span className="rounded-2xl border border-violet-300/10 bg-violet-400/[0.07] p-3 text-violet-300">
+              <Bike size={21} />
+            </span>
+            <p className="mt-3 text-sm font-bold text-neutral-200">
+              Aún no tienes domiciliarios vinculados
+            </p>
+            <p className="mt-1 max-w-sm text-xs leading-5 text-neutral-500">
+              Registra a tu equipo o busca una cuenta existente para empezar a
+              asignar las ofertas de tu tienda.
+            </p>
+            <div className="mt-4 flex flex-wrap justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMessage("");
+                  setMessageType("info");
+                  setRegistrationOpen(true);
+                }}
+                className="flex items-center gap-2 rounded-xl bg-violet-600 px-4 py-2.5 text-[10px] font-black uppercase tracking-widest transition hover:bg-violet-500"
+              >
+                <Plus size={14} />
+                Registrar domiciliario
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMessage("");
+                  setMessageType("info");
+                  setSearchOpen(true);
+                }}
+                className="flex items-center gap-2 rounded-xl border border-white/10 px-4 py-2.5 text-[10px] font-black uppercase tracking-widest text-neutral-200 transition hover:bg-white/5"
+              >
+                <Search size={14} />
+                Buscar domiciliario
+              </button>
+            </div>
+          </div>
         ) : (
-          <div className="overflow-hidden rounded-2xl border border-white/[0.07]">
+          <div className="overflow-hidden rounded-2xl border border-white/[0.07] bg-neutral-900/20">
             {couriers.map((courier) => {
               const storeLinked = courier.store_orders_enabled !== false;
               const detailsExpanded = expandedDocumentsId === courier.id;
@@ -1373,7 +1416,7 @@ const MisDomiciliarios = () => {
                             storeLinked ? "text-emerald-300" : "text-neutral-400"
                           }`}
                         >
-                          {storeLinked ? "Trabaja con mi tienda" : "No trabaja con mi tienda"}
+                          {storeLinked ? "Recibe ofertas de la tienda" : "Ofertas pausadas"}
                         </span>
                         <CourierSwitch
                           enabled={storeLinked}

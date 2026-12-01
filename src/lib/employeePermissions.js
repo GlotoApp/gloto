@@ -43,6 +43,12 @@ export const getEmployeePermissionForPath = (pathname) => {
   }
   if (pathname.startsWith("/pos/configuracion/empleados")) return null;
   if (pathname.startsWith("/pos/configuracion/domiciliarios")) return null;
+  if (
+    pathname.startsWith("/pos/domicilios") ||
+    pathname.startsWith("/pos/mis-domiciliarios")
+  ) {
+    return null;
+  }
   if (pathname.startsWith("/pos/pop-pup")) return "configuracion";
   if (pathname.startsWith("/pos/configuracion")) return "configuracion";
   if (pathname.startsWith("/pos/notificaciones")) return "notificaciones";

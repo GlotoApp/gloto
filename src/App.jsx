@@ -549,6 +549,96 @@ const RequireInventoryPlan = ({ children }) => {
   );
 };
 
+const RequireCourierManagementPlan = ({ children }) => {
+  const { pathname } = useLocation();
+  const normalizedPath = pathname.replace(/\/+$/, "") || "/";
+  const requiresCourierPlan = [
+    "/pos/mis-domiciliarios",
+    "/pos/configuracion/domiciliarios",
+  ].includes(normalizedPath);
+  const [access, setAccess] = useState({ path: "", status: "loading" });
+  const [retryKey, setRetryKey] = useState(0);
+
+  useEffect(() => {
+    if (!requiresCourierPlan) return undefined;
+    let isMounted = true;
+    setAccess({ path: normalizedPath, status: "loading" });
+
+    const checkCourierManagementAccess = async () => {
+      const { data, error } = await supabase.rpc("get_business_plan_access");
+      if (error) {
+        console.error("No se pudo verificar el acceso a domiciliarios:", error);
+        if (isMounted) setAccess({ path: normalizedPath, status: "error" });
+        return;
+      }
+      const planCode = String(data?.plan_code || "").trim().toLowerCase();
+      if (isMounted) {
+        setAccess({
+          path: normalizedPath,
+          status:
+            planCode === "pro" || planCode === "premium"
+              ? "allowed"
+              : "restricted",
+        });
+      }
+    };
+
+    checkCourierManagementAccess();
+    return () => {
+      isMounted = false;
+    };
+  }, [normalizedPath, requiresCourierPlan, retryKey]);
+
+  if (!requiresCourierPlan) return children;
+  const status =
+    access.path === normalizedPath ? access.status : "loading";
+  if (status === "loading") return <Loading />;
+  if (status === "allowed") return children;
+
+  return (
+    <div className="flex min-h-[60vh] items-center justify-center px-4 text-white">
+      <section
+        className={`w-full max-w-xl rounded-2xl bg-neutral-900 p-6 text-center ${
+          status === "error"
+            ? "border border-rose-500/20"
+            : "border border-violet-500/20"
+        }`}
+        role={status === "error" ? "alert" : undefined}
+      >
+        <h1 className="text-xl font-black">
+          {status === "error"
+            ? "No se pudo verificar tu plan"
+            : "La vinculación de domiciliarios está disponible en Pro y Premium"}
+        </h1>
+        <p className="mt-2 text-sm leading-6 text-neutral-300">
+          {status === "error"
+            ? "No pudimos comprobar si tu plan incluye esta sección. Inténtalo de nuevo."
+            : "Cambia a Pro o Premium para vincular y administrar domiciliarios propios."}
+        </p>
+        {status === "error" ? (
+          <button
+            type="button"
+            onClick={() => {
+              setAccess({ path: normalizedPath, status: "loading" });
+              setRetryKey((current) => current + 1);
+            }}
+            className="mt-5 rounded-lg bg-violet-600 px-4 py-2 text-xs font-black uppercase tracking-wider hover:bg-violet-500"
+          >
+            Reintentar
+          </button>
+        ) : (
+          <Link
+            to="/pos/planes"
+            className="mt-5 inline-flex rounded-lg bg-violet-600 px-4 py-2 text-xs font-black uppercase tracking-wider hover:bg-violet-500"
+          >
+            Ver planes
+          </Link>
+        )}
+      </section>
+    </div>
+  );
+};
+
 function RouteAwareManifest() {
   const { pathname } = useLocation();
 
@@ -891,7 +981,23 @@ function App() {
               element={<NotificacionesPush />}
             />
             <Route path="configuracion" element={<Configuracion />} />
-            <Route path="configuracion/:section" element={<Configuracion />} />
+            <Route
+              path="configuracion/:section"
+              element={
+                <RequireCourierManagementPlan>
+                  <Configuracion />
+                </RequireCourierManagementPlan>
+              }
+            />
+            <Route path="domicilios" element={<Configuracion />} />
+            <Route
+              path="mis-domiciliarios"
+              element={
+                <RequireCourierManagementPlan>
+                  <Configuracion />
+                </RequireCourierManagementPlan>
+              }
+            />
             <Route path="pop-pup" element={<PopPup />} />
           </Route>
         </Routes>
