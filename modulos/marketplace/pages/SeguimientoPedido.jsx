@@ -1,7 +1,7 @@
 // SeguimientoPedido.jsx
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import {
   CheckCircle2,
   Clock,
@@ -156,12 +156,16 @@ const SeguimientoPedido = ({ onCerrar }) => {
   const { pedidoActivo, estadoPedido, avanzarEstadoPedido, logoTienda } =
     useCart();
   const isEmbedded = window.self !== window.top;
+  const { trackingToken: routeTrackingToken } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const tokenParam = searchParams.get("token");
   const [fetchedPedido, setFetchedPedido] = useState(null);
   const [loadingPedido, setLoadingPedido] = useState(false);
   const [pedidoError, setPedidoError] = useState(null);
+  const [publicCourierCodeAvailable, setPublicCourierCodeAvailable] =
+    useState(false);
+  const [publicCourierCheckError, setPublicCourierCheckError] = useState("");
   const [deliveryCode, setDeliveryCode] = useState("");
   const [deliveryCodeLoading, setDeliveryCodeLoading] = useState(false);
   const [deliveryCodeError, setDeliveryCodeError] = useState("");
@@ -172,20 +176,29 @@ const SeguimientoPedido = ({ onCerrar }) => {
   const whatsappRedirectTimeoutRef = useRef(null);
 
   const orderNumber = searchParams.get("order");
-  const trackingOrderNumber = orderNumber || pedidoActivo?.numero;
-  const trackingToken = tokenParam || pedidoActivo?.trackingToken;
-  const isRemoteTracking = Boolean(trackingOrderNumber && trackingToken);
+  const trackingOrderNumber =
+    orderNumber || (routeTrackingToken ? "" : pedidoActivo?.numero);
+  const trackingToken =
+    tokenParam || routeTrackingToken || pedidoActivo?.trackingToken;
+  const isRemoteTracking = Boolean(
+    routeTrackingToken || (trackingOrderNumber && trackingToken),
+  );
   const isFetchedTrackingOrder =
     isRemoteTracking &&
-    String(fetchedPedido?.order_number || "") ===
-      String(trackingOrderNumber || "");
-  const deliveryCodeOrderNumber = trackingOrderNumber;
+    Boolean(fetchedPedido?.order_number) &&
+    (!trackingOrderNumber ||
+      String(fetchedPedido.order_number) === String(trackingOrderNumber));
+  const deliveryCodeOrderNumber =
+    trackingOrderNumber || fetchedPedido?.order_number;
   const deliveryCodeToken = trackingToken;
-  const shouldShowDeliveryCode =
+  const shouldShowDeliveryCodeSection =
     isFetchedTrackingOrder &&
+    publicCourierCodeAvailable &&
     fetchedPedido?.metodoEntrega === "domicilio" &&
+    ["assigned", "picked_up"].includes(fetchedPedido?.delivery_status);
+  const shouldLoadDeliveryCode =
+    shouldShowDeliveryCodeSection &&
     fetchedPedido?.delivery_status === "picked_up";
-  const shouldLoadDeliveryCode = shouldShowDeliveryCode;
   const pedido = isRemoteTracking
     ? fetchedPedido || pedidoActivo
     : pedidoActivo || fetchedPedido;
@@ -198,6 +211,53 @@ const SeguimientoPedido = ({ onCerrar }) => {
     },
     [],
   );
+
+  useEffect(() => {
+    let active = true;
+    if (
+      !isFetchedTrackingOrder ||
+      fetchedPedido?.metodoEntrega !== "domicilio" ||
+      !deliveryCodeOrderNumber ||
+      !deliveryCodeToken
+    ) {
+      setPublicCourierCodeAvailable(false);
+      setPublicCourierCheckError("");
+      return undefined;
+    }
+
+    setPublicCourierCodeAvailable(false);
+    setPublicCourierCheckError("");
+    supabase
+      .rpc("is_public_courier_order_for_tracking", {
+        p_order_number: deliveryCodeOrderNumber,
+        p_token: deliveryCodeToken,
+      })
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) throw error;
+        setPublicCourierCodeAvailable(data === true);
+      })
+      .catch((error) => {
+        if (!active) return;
+        console.error(
+          "No se pudo verificar si el pedido usa código de entrega:",
+          error,
+        );
+        setPublicCourierCheckError(
+          "No pudimos consultar la información del código. Actualiza el seguimiento.",
+        );
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [
+    deliveryCodeOrderNumber,
+    deliveryCodeToken,
+    fetchedPedido?.delivery_status,
+    fetchedPedido?.metodoEntrega,
+    isFetchedTrackingOrder,
+  ]);
 
   useEffect(() => {
     let active = true;
@@ -264,17 +324,39 @@ const SeguimientoPedido = ({ onCerrar }) => {
   }, [pedido]);
 
   useEffect(() => {
-    if (!trackingOrderNumber || !trackingToken) return;
+    if (
+      !trackingToken ||
+      (!trackingOrderNumber && !routeTrackingToken)
+    ) {
+      return;
+    }
 
     const fetchPedido = async () => {
       setLoadingPedido(true);
       setPedidoError(null);
       try {
+        let resolvedOrderNumber = trackingOrderNumber;
+        if (!resolvedOrderNumber) {
+          const {
+            data: resolvedNumber,
+            error: resolveError,
+          } = await supabase.rpc("get_order_number_by_tracking_token", {
+            p_token: trackingToken,
+          });
+          if (resolveError) throw resolveError;
+          if (typeof resolvedNumber !== "string" || !resolvedNumber) {
+            setPedidoError("No se encontró el pedido.");
+            setFetchedPedido(null);
+            return;
+          }
+          resolvedOrderNumber = resolvedNumber;
+        }
+
         // Consulta a través de una función SECURITY DEFINER: es la única
         // vía permitida para que un cliente anónimo lea un pedido, y
-        // exige que order_number + token coincidan exactamente.
+        // valida el número de pedido y el token antes de devolver sus datos.
         const { data, error } = await supabase.rpc("get_order_by_token", {
-          p_order_number: trackingOrderNumber,
+          p_order_number: resolvedOrderNumber,
           p_token: trackingToken,
         });
 
@@ -453,10 +535,12 @@ const SeguimientoPedido = ({ onCerrar }) => {
     };
 
     fetchPedido();
-  }, [pedidoActivo, trackingOrderNumber, trackingToken]);
+  }, [pedidoActivo, routeTrackingToken, trackingOrderNumber, trackingToken]);
 
   useEffect(() => {
-    if (!isRemoteTracking || !trackingOrderNumber || !trackingToken) {
+    const remoteOrderNumber =
+      trackingOrderNumber || fetchedPedido?.order_number;
+    if (!isRemoteTracking || !remoteOrderNumber || !trackingToken) {
       return undefined;
     }
 
@@ -471,7 +555,7 @@ const SeguimientoPedido = ({ onCerrar }) => {
       consultando = true;
       try {
         const { data, error } = await supabase.rpc("get_order_by_token", {
-          p_order_number: trackingOrderNumber,
+          p_order_number: remoteOrderNumber,
           p_token: trackingToken,
         });
 
@@ -588,7 +672,12 @@ const SeguimientoPedido = ({ onCerrar }) => {
       window.clearInterval(intervalId);
       document.removeEventListener("visibilitychange", actualizarEstado);
     };
-  }, [isRemoteTracking, trackingOrderNumber, trackingToken]);
+  }, [
+    fetchedPedido?.order_number,
+    isRemoteTracking,
+    trackingOrderNumber,
+    trackingToken,
+  ]);
 
   const estadoPedidoActual = isRemoteTracking
     ? pedido?.status || "recibido"
@@ -1112,56 +1201,80 @@ const SeguimientoPedido = ({ onCerrar }) => {
           </div>
         </div>
 
-        {shouldShowDeliveryCode && (
-            <section
-              aria-live="polite"
+        {publicCourierCheckError && (
+          <p
+            role="alert"
+            style={{
+              margin: "0 0 16px",
+              padding: "12px 14px",
+              border: "1px solid rgba(248,113,113,0.3)",
+              borderRadius: "14px",
+              background: "rgba(127,29,29,0.18)",
+              color: "#fecaca",
+              fontSize: "12px",
+              textAlign: "center",
+            }}
+          >
+            {publicCourierCheckError}
+          </p>
+        )}
+
+        {shouldShowDeliveryCodeSection && (
+          <section
+            aria-live="polite"
+            style={{
+              marginBottom: "16px",
+              padding: "16px 18px",
+              border: "1px solid rgba(167,139,250,0.28)",
+              borderRadius: "20px",
+              background: "rgba(124,58,237,0.12)",
+              textAlign: "center",
+            }}
+          >
+            <p
               style={{
-                marginBottom: "16px",
-                padding: "16px 18px",
-                border: "1px solid rgba(167,139,250,0.28)",
-                borderRadius: "20px",
-                background: "rgba(124,58,237,0.12)",
-                textAlign: "center",
+                margin: "0 0 6px",
+                color: "rgba(255,255,255,0.62)",
+                fontSize: "10px",
+                fontWeight: 800,
+                letterSpacing: "0.12em",
+                textTransform: "uppercase",
               }}
             >
+              Código para recibir tu pedido
+            </p>
+            {fetchedPedido?.delivery_status === "assigned" ? (
+              <p style={{ margin: 0, color: "#fff", fontSize: "13px" }}>
+                Aquí aparecerá tu código cuando el domiciliario recoja tu
+                pedido.
+              </p>
+            ) : deliveryCodeLoading ? (
+              <p style={{ margin: 0, color: "#fff", fontSize: "13px" }}>
+                Cargando código...
+              </p>
+            ) : deliveryCode ? (
               <p
                 style={{
-                  margin: "0 0 6px",
-                  color: "rgba(255,255,255,0.62)",
-                  fontSize: "10px",
-                  fontWeight: 800,
-                  letterSpacing: "0.12em",
-                  textTransform: "uppercase",
+                  margin: 0,
+                  color: "#fff",
+                  fontFamily: "monospace",
+                  fontSize: "30px",
+                  fontWeight: 900,
+                  letterSpacing: "0.3em",
                 }}
               >
-                Código para recibir tu pedido
+                {deliveryCode}
               </p>
-              {deliveryCodeLoading ? (
-                <p style={{ margin: 0, color: "#fff", fontSize: "13px" }}>
-                  Cargando código...
-                </p>
-              ) : deliveryCode ? (
-                <p
-                  style={{
-                    margin: 0,
-                    color: "#fff",
-                    fontFamily: "monospace",
-                    fontSize: "30px",
-                    fontWeight: 900,
-                    letterSpacing: "0.3em",
-                  }}
-                >
-                  {deliveryCode}
-                </p>
-              ) : (
-                <p
-                  role="alert"
-                  style={{ margin: 0, color: "#fecaca", fontSize: "12px" }}
-                >
-                  {deliveryCodeError ||
-                    "El código aparecerá cuando el domiciliario confirme la recogida."}
-                </p>
-              )}
+            ) : (
+              <p
+                role="alert"
+                style={{ margin: 0, color: "#fecaca", fontSize: "12px" }}
+              >
+                {deliveryCodeError ||
+                  "No pudimos cargar el código. Actualiza el seguimiento."}
+              </p>
+            )}
+            {fetchedPedido?.delivery_status === "picked_up" && (
               <p
                 style={{
                   margin: "6px 0 0",
@@ -1169,10 +1282,11 @@ const SeguimientoPedido = ({ onCerrar }) => {
                   fontSize: "11px",
                 }}
               >
-                Compártelo con el domiciliario al recibir tu pedido.
+                Muéstraselo al domiciliario cuando recibas tu pedido.
               </p>
-            </section>
-          )}
+            )}
+          </section>
+        )}
 
         {/* Línea de tiempo */}
         <div

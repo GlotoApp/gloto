@@ -1,4 +1,5 @@
 import { getInvoiceHtml } from "./OrderInvoice";
+import { getOrderTrackingUrl } from "../../src/lib/orderTracking";
 
 const getInvoicePdfFileName = (order) =>
   `factura-${String(order.numeroFactura || "pedido").replace(/[^a-zA-Z0-9_-]/g, "-")}.pdf`;
@@ -178,6 +179,13 @@ export const shareOrderInvoicePdf = async (order, business = {}) => {
   const pdfFile = new File([pdfBlob], getInvoicePdfFileName(order), {
     type: "application/pdf",
   });
+  const trackingUrl = getOrderTrackingUrl(order.trackingToken);
+  const shareText = [
+    `Factura ${order.numeroFactura || ""}`.trim(),
+    trackingUrl ? `Seguimiento / código: ${trackingUrl}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   if (
     typeof navigator.share === "function" &&
@@ -187,6 +195,7 @@ export const shareOrderInvoicePdf = async (order, business = {}) => {
     try {
       await navigator.share({
         title: `Factura ${order.numeroFactura || ""}`,
+        text: shareText,
         files: [pdfFile],
       });
       return "shared";

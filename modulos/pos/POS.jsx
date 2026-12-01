@@ -4111,6 +4111,7 @@ const POS = () => {
     const customer = metadata.cliente || {};
     return {
       numeroFactura: order.orderNumber || order.order_number || "Pedido",
+      trackingToken: order.trackingToken || metadata.tracking_token || "",
       horaIngreso: new Date(
         order.updated_at || order.created_at || Date.now(),
       ).toLocaleString("es-CO"),

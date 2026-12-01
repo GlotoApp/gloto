@@ -290,6 +290,10 @@ const Marketplace = () => {
               <Route path="/tienda/:slug" element={<Shop />} />
               <Route path="/seguimiento" element={<SeguimientoPedido />} />
               <Route
+                path="/s/:trackingToken"
+                element={<SeguimientoPedido />}
+              />
+              <Route
                 path="/solicitar-domiciliario"
                 element={<SolicitudDomiciliario />}
               />

@@ -33,6 +33,7 @@ import {
   downloadOrderInvoicePdf,
   shareOrderInvoicePdf,
 } from "./OrderInvoicePdf";
+import { getOrderTrackingUrl } from "../../src/lib/orderTracking";
 
 // --- CONFIGURACIÓN DE CONSTANTES ---
 const ORIGEN_CONFIG = {
@@ -947,7 +948,7 @@ const OrderCard = memo(
                       />
                       <ActionButton
                         icon={Share2}
-                        label="Compartir rastreo"
+                        label="Compartir seguimiento / código"
                         color="bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500 hover:text-white"
                         onClick={() =>
                           runAction("share-tracking", () =>
@@ -2133,11 +2134,7 @@ const Ordenes = () => {
   };
 
   const getTrackingUrl = (orden) => {
-    if (!orden.trackingToken || !orden.numeroFactura) return null;
-    const url = new URL("/marketplace/seguimiento", window.location.origin);
-    url.searchParams.set("order", orden.numeroFactura);
-    url.searchParams.set("token", orden.trackingToken);
-    return url.toString();
+    return getOrderTrackingUrl(orden.trackingToken);
   };
 
   const handleOpenTracking = (orden) => {
@@ -2157,7 +2154,7 @@ const Ordenes = () => {
     }
 
     const title = `Seguimiento del pedido ${orden.numeroFactura}`;
-    const text = `Consulta el estado de tu pedido ${orden.numeroFactura}: ${trackingUrl}`;
+    const text = `Pedido ${orden.numeroFactura}\nSeguimiento / código: ${trackingUrl}`;
 
     try {
       if (typeof navigator.share === "function") {

@@ -17,6 +17,7 @@ import {
 import { QRCodeCanvas } from "qrcode.react";
 import { supabase, resolveImageUrl } from "../../../src/lib/supabaseClient";
 import { buildProductOptionGroups } from "../../../src/lib/productOptions";
+import { getOrderTrackingPath } from "../../../src/lib/orderTracking";
 import { useCart } from "./CartContext";
 
 const Carrito = lazy(() => import("./Carrito"));
@@ -2953,11 +2954,10 @@ const Shop = () => {
                 const pedido = await crearPedido({ deliveryFee });
                 setCheckoutOpen(false);
                 if (pedido) {
-                  navigate(
-                    `/marketplace/seguimiento?order=${encodeURIComponent(
-                      pedido.numero,
-                    )}&token=${encodeURIComponent(pedido.trackingToken)}`,
+                  const trackingPath = getOrderTrackingPath(
+                    pedido.trackingToken,
                   );
+                  if (trackingPath) navigate(trackingPath);
                 }
               } catch (error) {
                 console.error("No se pudo confirmar el pedido:", error);

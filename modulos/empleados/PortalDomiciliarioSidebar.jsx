@@ -20,7 +20,7 @@ import {
 const sections = [
   { id: "orders", label: "Inicio", icon: LayoutDashboard },
   { id: "history", label: "Historial", icon: History },
-  { id: "wallet", label: "Mi saldo / Recargar", icon: Wallet, publicOnly: true },
+  { id: "wallet", label: "Mi saldo", icon: Wallet, publicOnly: true },
   { id: "profile", label: "Mi perfil", icon: UserRound },
 ];
 
@@ -175,11 +175,11 @@ const PortalDomiciliarioSidebar = ({
                 <CourierAvatar photoUrl={profilePhotoUrl} name={displayName} />
               </button>
               <div className="min-w-0">
+                <p className="text-[10px] font-medium text-neutral-500">
+                  Hola,
+                </p>
                 <p className="max-w-48 truncate text-sm font-black text-white">
                   {displayName}
-                </p>
-                <p className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
-                  Portal domiciliario
                 </p>
               </div>
             </div>
@@ -190,6 +190,24 @@ const PortalDomiciliarioSidebar = ({
               className="rounded-lg p-2 text-neutral-400 hover:bg-white/5 hover:text-white"
             >
               <X size={18} />
+            </button>
+          </div>
+
+          <div className="p-3 pb-0">
+            <button
+              type="button"
+              onClick={() => {
+                onSectionChange("orders");
+                onClose();
+              }}
+              className={`flex h-11 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-semibold transition ${
+                section === "orders"
+                  ? "bg-violet-500/15 text-violet-200"
+                  : "text-neutral-400 hover:bg-white/[0.05] hover:text-white"
+              }`}
+            >
+              <LayoutDashboard size={18} />
+              Inicio
             </button>
           </div>
 
@@ -215,7 +233,6 @@ const PortalDomiciliarioSidebar = ({
                     checked={privateAvailable && privateEnabled}
                     disabled={!privateAvailable || availabilityBusy}
                     onChange={() => onToggleAvailability("private")}
-                    accent="violet"
                     icon={Store}
                     logoUrl={privateBusinessLogo}
                   />
@@ -233,7 +250,6 @@ const PortalDomiciliarioSidebar = ({
                     checked={publicEnabled}
                     disabled={availabilityBusy}
                     onChange={() => onToggleAvailability("public")}
-                    accent="emerald"
                     icon={Globe2}
                   />
                 )}
@@ -272,8 +288,8 @@ const PortalDomiciliarioSidebar = ({
             {sections
               .filter(
                 (item) =>
-                  !item.publicOnly ||
-                  isPublicApproved,
+                  item.id !== "orders" &&
+                  (!item.publicOnly || isPublicApproved),
               )
               .map(({ id, label, icon: Icon }) => (
                 <button
@@ -391,7 +407,7 @@ const formatMoney = (amount) =>
     const [imageFailed, setImageFailed] = useState(false);
 
     return (
-      <span className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl border border-violet-300/20 bg-violet-400/10 text-violet-200">
+      <span className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-xl bg-violet-400/10 text-violet-200">
         {photoUrl && !imageFailed ? (
           <img
             src={photoUrl}
@@ -414,26 +430,11 @@ const AvailabilitySwitch = ({
   checked,
   disabled,
   onChange,
-  accent,
   icon: Icon,
   logoUrl,
 }) => {
   const [logoFailed, setLogoFailed] = useState(false);
 
-  const colors =
-    accent === "emerald"
-      ? {
-          activeCard: "border-emerald-400/25 bg-emerald-400/[0.08]",
-          activeIcon: "bg-emerald-400/15 text-emerald-300",
-          activeDescription: "text-emerald-200/75",
-          activeTrack: "bg-emerald-400",
-        }
-      : {
-          activeCard: "border-violet-400/25 bg-violet-400/[0.08]",
-          activeIcon: "bg-violet-400/15 text-violet-300",
-          activeDescription: "text-violet-200/75",
-          activeTrack: "bg-violet-400",
-        };
   return (
     <button
       type="button"
@@ -444,14 +445,14 @@ const AvailabilitySwitch = ({
       disabled={disabled}
       className={`group flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/70 disabled:cursor-wait disabled:opacity-60 ${
         checked
-          ? colors.activeCard
+          ? "border-white/[0.12] bg-white/[0.04]"
           : "border-white/[0.07] bg-white/[0.025] hover:border-white/15 hover:bg-white/[0.045]"
       }`}
     >
       <span
         className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition ${
           checked
-            ? colors.activeIcon
+            ? "bg-white/[0.05] text-neutral-300"
             : "bg-white/[0.05] text-neutral-400 group-hover:text-neutral-200"
         }`}
       >
@@ -475,7 +476,7 @@ const AvailabilitySwitch = ({
         </span>
         <span
           className={`mt-1 block text-[10px] font-medium ${
-            checked ? colors.activeDescription : "text-neutral-500"
+            checked ? "text-neutral-400" : "text-neutral-500"
           }`}
         >
           {description}
@@ -485,7 +486,7 @@ const AvailabilitySwitch = ({
         aria-hidden="true"
         className={`relative h-7 w-12 shrink-0 rounded-full p-0.5 transition duration-200 ${
           checked
-            ? colors.activeTrack
+            ? "bg-violet-500"
             : "bg-neutral-700 group-hover:bg-neutral-600"
         }`}
       >

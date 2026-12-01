@@ -52,6 +52,25 @@ const formatMoney = (amount) =>
     maximumFractionDigits: 0,
   }).format(Number(amount) || 0);
 
+const courierTopupAmounts = [5000, 10000, 20000, 30000, 40000, 50000];
+const courierTopupProofTypes = new Set([
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+  "application/pdf",
+]);
+const courierTopupProofMaxSize = 5 * 1024 * 1024;
+const validateCourierTopupProof = (file) => {
+  if (!file) return "Adjunta el comprobante de la recarga.";
+  if (!courierTopupProofTypes.has(file.type)) {
+    return "Adjunta una imagen JPG, PNG o WebP, o un archivo PDF.";
+  }
+  if (file.size > courierTopupProofMaxSize) {
+    return "El comprobante no puede superar los 5 MB.";
+  }
+  return "";
+};
+
 const normalizeColombianWhatsappNumber = (value) => {
   const digits = String(value || "")
     .replace(/\D/g, "")
@@ -438,7 +457,8 @@ const PortalDomiciliario = () => {
   const [historyStartDate, setHistoryStartDate] = useState("");
   const [historyEndDate, setHistoryEndDate] = useState("");
   const [ledger, setLedger] = useState([]);
-  const [topups, setTopups] = useState([]);
+  const [walletView, setWalletView] = useState("topup");
+  const [topupStep, setTopupStep] = useState("amount");
   const [sectionLoading, setSectionLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -476,6 +496,8 @@ const PortalDomiciliario = () => {
   const [profilePhotoError, setProfilePhotoError] = useState("");
   const [topupAmount, setTopupAmount] = useState("");
   const [topupProof, setTopupProof] = useState(null);
+  const [topupProofPreviewUrl, setTopupProofPreviewUrl] = useState("");
+  const topupProofInputRef = useRef(null);
   const [courierTopupLinks, setCourierTopupLinks] = useState({});
   const [selectedOrderId, setSelectedOrderId] = useState(null);
   const [activityOpen, setActivityOpen] = useState(false);
@@ -498,6 +520,11 @@ const PortalDomiciliario = () => {
       (window.matchMedia("(display-mode: standalone)").matches ||
         window.navigator.standalone === true),
   );
+
+  useEffect(() => {
+    if (!topupProofPreviewUrl) return undefined;
+    return () => URL.revokeObjectURL(topupProofPreviewUrl);
+  }, [topupProofPreviewUrl]);
 
   const isPublicApproved = summary?.application_status === "approved";
   const isPublicOnline = Boolean(summary?.is_online);
@@ -1241,17 +1268,12 @@ const PortalDomiciliario = () => {
 
   const loadWallet = useCallback(async () => {
     const { start, end } = getLocalDayRange();
-    const [ledgerResult, topupsResult, dailyLedgerResult] = await Promise.all([
+    const [ledgerResult, dailyLedgerResult] = await Promise.all([
       supabase
         .from("public_courier_ledger")
         .select("id, amount, entry_type, description, created_at")
         .order("created_at", { ascending: false })
         .limit(50),
-      supabase
-        .from("public_courier_topups")
-        .select("id, amount, status, review_notes, created_at")
-        .order("created_at", { ascending: false })
-        .limit(20),
       supabase
         .from("public_courier_ledger")
         .select("amount")
@@ -1259,10 +1281,8 @@ const PortalDomiciliario = () => {
         .lt("created_at", end),
     ]);
     if (ledgerResult.error) throw ledgerResult.error;
-    if (topupsResult.error) throw topupsResult.error;
     if (dailyLedgerResult.error) throw dailyLedgerResult.error;
     setLedger(ledgerResult.data || []);
-    setTopups(topupsResult.data || []);
     setDailyWalletDeductions(
       (dailyLedgerResult.data || []).reduce((total, entry) => {
         const amount = Number(entry.amount) || 0;
@@ -1609,6 +1629,80 @@ const PortalDomiciliario = () => {
     };
   }, [loadHistory, loadWallet, section]);
 
+  useEffect(() => {
+    if (section !== "wallet" || !user?.id) return undefined;
+    let active = true;
+    let realtimeConnected = false;
+    let refreshTimeoutId = null;
+
+    const refreshWalletData = async () => {
+      try {
+        await Promise.all([loadWallet(), loadSummary()]);
+        setErrorMessage("");
+      } catch (error) {
+        if (!active) return;
+        console.error("No se pudo actualizar el saldo en tiempo real:", error);
+        setErrorMessage(
+          error.message || "No se pudo actualizar el saldo. Intenta de nuevo.",
+        );
+      }
+    };
+    const scheduleWalletRefresh = () => {
+      if (!active) return;
+      if (refreshTimeoutId !== null) {
+        window.clearTimeout(refreshTimeoutId);
+      }
+      refreshTimeoutId = window.setTimeout(() => {
+        refreshTimeoutId = null;
+        if (active) refreshWalletData();
+      }, 100);
+    };
+
+    const channel = supabase
+      .channel(`courier-wallet-topups:${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "public_courier_topups",
+          filter: `user_id=eq.${user.id}`,
+        },
+        scheduleWalletRefresh,
+      )
+      .subscribe((status) => {
+        if (!active) return;
+        if (status === "SUBSCRIBED") {
+          realtimeConnected = true;
+          scheduleWalletRefresh();
+          return;
+        }
+        if (
+          status === "CHANNEL_ERROR" ||
+          status === "TIMED_OUT" ||
+          status === "CLOSED"
+        ) {
+          realtimeConnected = false;
+          console.error("Realtime del saldo no disponible:", status);
+        }
+      });
+
+    const fallbackInterval = window.setInterval(() => {
+      if (!realtimeConnected && document.visibilityState === "visible") {
+        scheduleWalletRefresh();
+      }
+    }, 10000);
+
+    return () => {
+      active = false;
+      if (refreshTimeoutId !== null) {
+        window.clearTimeout(refreshTimeoutId);
+      }
+      window.clearInterval(fallbackInterval);
+      supabase.removeChannel(channel);
+    };
+  }, [loadSummary, loadWallet, section, user?.id]);
+
   const refreshOrders = useCallback(async () => {
     if (refreshPromiseRef.current) {
       refreshAgainRef.current = true;
@@ -1779,7 +1873,13 @@ const PortalDomiciliario = () => {
         ...extraParams,
       });
       if (error) throw error;
-      if (rpcName === "complete_courier_order_step" && !data?.success) {
+      if (
+        [
+          "complete_courier_order_step",
+          "complete_store_courier_order_delivery",
+        ].includes(rpcName) &&
+        !data?.success
+      ) {
         const reasonMessages = {
           invalid_code: "El código no coincide. Verifícalo con el cliente o la tienda.",
           temporarily_locked:
@@ -1792,11 +1892,14 @@ const PortalDomiciliario = () => {
         };
         setErrorMessage(
           reasonMessages[data?.reason] ||
-            "No se pudo validar el código del pedido.",
+            "No se pudo completar este paso del pedido.",
         );
         return false;
       }
-      if (status === "delivered") {
+      if (
+        status === "delivered" ||
+        rpcName === "complete_store_courier_order_delivery"
+      ) {
         updateOrders(
           orders.filter((order) => order.order_id !== orderId),
         );
@@ -1850,7 +1953,9 @@ const PortalDomiciliario = () => {
   };
 
   const updateOrderStatus = async (order, status, code) => {
-    if (!code) {
+    const isStoreCourierDelivery =
+      order.courier_mode === "private" && status === "delivered";
+    if (!code && !isStoreCourierDelivery) {
       setErrorMessage("");
       setVerificationCode(["", "", "", ""]);
       verificationSubmissionRef.current = false;
@@ -1860,12 +1965,14 @@ const PortalDomiciliario = () => {
 
     const updated = await runOrderAction(
       order.order_id,
-      "complete_courier_order_step",
-      status,
+      isStoreCourierDelivery
+        ? "complete_store_courier_order_delivery"
+        : "complete_courier_order_step",
+      isStoreCourierDelivery ? null : status,
       status === "picked_up"
         ? "Marcaste el pedido como recogido."
         : "Marcaste el pedido como entregado.",
-      { p_code: code },
+      isStoreCourierDelivery ? {} : { p_code: code },
     );
     if (updated) setVerificationPrompt(null);
     if (updated) verificationSubmissionRef.current = false;
@@ -2243,14 +2350,37 @@ const PortalDomiciliario = () => {
     }
   };
 
+  const handleTopupProofChange = (event) => {
+    const file = event.currentTarget.files?.[0] || null;
+    if (!file) {
+      setTopupProof(null);
+      setTopupProofPreviewUrl("");
+      return;
+    }
+
+    const validationError = validateCourierTopupProof(file);
+    if (validationError) {
+      setTopupProof(null);
+      setTopupProofPreviewUrl("");
+      setErrorMessage(validationError);
+      event.currentTarget.value = "";
+      return;
+    }
+
+    setErrorMessage("");
+    setTopupProof(file);
+    setTopupProofPreviewUrl(URL.createObjectURL(file));
+  };
+
   const submitTopup = async (event) => {
     event.preventDefault();
-    if (!topupProof) {
-      setErrorMessage("Adjunta el comprobante de la recarga.");
+    const proofError = validateCourierTopupProof(topupProof);
+    if (proofError) {
+      setErrorMessage(proofError);
       return;
     }
     const amount = Number(topupAmount);
-    if (![5000, 10000, 20000, 30000, 40000, 50000].includes(amount)) {
+    if (!courierTopupAmounts.includes(amount)) {
       setErrorMessage("Selecciona una de las tarifas disponibles de recarga.");
       return;
     }
@@ -2271,7 +2401,12 @@ const PortalDomiciliario = () => {
       if (error) throw error;
       setNotice("Comprobante enviado. La recarga aparecerá al ser aprobada.");
       setTopupAmount("");
+      setTopupStep("amount");
       setTopupProof(null);
+      setTopupProofPreviewUrl("");
+      if (topupProofInputRef.current) {
+        topupProofInputRef.current.value = "";
+      }
       await Promise.all([loadWallet(), loadSummary()]);
     } catch (error) {
       console.error("No se pudo enviar la solicitud de recarga:", error);
@@ -3196,170 +3331,280 @@ const PortalDomiciliario = () => {
         )}
 
         {section === "wallet" && sectionLoading ? (
-          <LoadingCard label="Cargando movimientos..." />
+          <LoadingCard label="Cargando saldo..." />
         ) : section === "wallet" && (
-          <div className="grid gap-5 lg:grid-cols-[0.9fr_1.1fr]">
-              <div className="space-y-5">
-              <section className="rounded-3xl border border-primary-container/30 bg-gradient-to-br from-primary-container/25 to-neutral-900 p-6">
-                <div className="flex items-center gap-2 text-sm font-bold text-white">
-                  <CircleDollarSign size={18} />
-                  Saldo disponible
-                </div>
-                <p className="mt-5 text-4xl font-black tracking-tight">
-                  {formatMoney(balance)}
-                </p>
+          <div className="space-y-5">
+            <section className="rounded-3xl border border-primary-container/30 bg-gradient-to-br from-primary-container/25 to-neutral-900 p-6">
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <CircleDollarSign size={18} />
+                Saldo disponible
+              </div>
+              <p className="mt-5 text-4xl font-black tracking-tight">
+                {formatMoney(balance)}
+              </p>
+              <p className="mt-2 text-xs text-neutral-300">
+                El saldo se actualiza cuando se aprueba una recarga o tomas un
+                pedido público.
+              </p>
+              {Number(summary?.commission_percentage) > 0 && (
                 <p className="mt-2 text-xs text-neutral-300">
-                  El saldo se actualiza cuando se aprueba una recarga o tomas un
-                  pedido público.
+                  Comisión de pedidos públicos:{" "}
+                  {Number(summary.commission_percentage)}% del costo del
+                  domicilio, descontada del saldo al aceptar.
                 </p>
-                {Number(summary?.commission_percentage) > 0 && (
-                  <p className="mt-2 text-xs text-neutral-300">
-                    Comisión de pedidos públicos:{" "}
-                    {Number(summary.commission_percentage)}% del costo del
-                    domicilio, descontada del saldo al aceptar.
-                  </p>
-                )}
-              </section>
+              )}
+            </section>
+            <div
+              role="group"
+              aria-label="Sección del saldo"
+              className="inline-flex max-w-full rounded-xl bg-neutral-900/70 p-1"
+            >
+              <button
+                type="button"
+                aria-pressed={walletView === "topup"}
+                onClick={() => setWalletView("topup")}
+                className={`min-h-10 rounded-lg px-4 text-sm font-bold transition ${
+                  walletView === "topup"
+                    ? "bg-white/[0.08] text-white"
+                    : "text-neutral-400 hover:text-white"
+                }`}
+              >
+                Recargar
+              </button>
+              <button
+                type="button"
+                aria-pressed={walletView === "movements"}
+                onClick={() => setWalletView("movements")}
+                className={`min-h-10 rounded-lg px-4 text-sm font-bold transition ${
+                  walletView === "movements"
+                    ? "bg-white/[0.08] text-white"
+                    : "text-neutral-400 hover:text-white"
+                }`}
+              >
+                Movimientos
+              </button>
+            </div>
+            {walletView === "topup" && (
               <form
                 onSubmit={submitTopup}
                 className="rounded-2xl border border-white/[0.08] bg-neutral-900/60 p-5"
               >
-                <h2 className="font-black">Solicitar recarga</h2>
+                <h2 className="font-black">
+                  {topupStep === "amount"
+                    ? "Solicitar recarga"
+                    : "Subir comprobante"}
+                </h2>
                 {summary?.has_pending_topup && (
                   <p className="mt-3 rounded-xl border border-amber-300/15 bg-amber-300/[0.07] px-3 py-2 text-xs text-amber-100">
                     Ya tienes una recarga pendiente de revisión.
                   </p>
                 )}
-                <div className="mt-4">
-                  <p className="text-xs font-semibold text-neutral-300">
-                    Valor a recargar (COP)
-                  </p>
-                  <div className="mt-2 grid grid-cols-3 gap-2">
-                    {[5000, 10000, 20000, 30000, 40000, 50000].map((amount) => (
+                {topupStep === "amount" ? (
+                  <div className="mt-4">
+                    <p className="text-xs font-semibold text-neutral-300">
+                      Elige el valor de tu recarga
+                    </p>
+                    <div className="mt-2 grid grid-cols-3 gap-2">
+                      {courierTopupAmounts.map((amount) => (
+                        <button
+                          key={amount}
+                          type="button"
+                          aria-pressed={Number(topupAmount) === amount}
+                          onClick={() => setTopupAmount(String(amount))}
+                          className={`rounded-xl border px-2 py-3 text-xs font-black transition ${
+                            Number(topupAmount) === amount
+                              ? "border-primary-container bg-primary-container/20 text-white"
+                              : "border-primary-container/25 bg-primary-container/[0.04] text-white hover:border-primary-container/50 hover:bg-primary-container/[0.12]"
+                          }`}
+                        >
+                          {formatMoney(amount)}
+                        </button>
+                      ))}
+                    </div>
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      className="mt-2 text-xs text-neutral-400"
+                    >
+                      {courierTopupAmounts.includes(Number(topupAmount))
+                        ? `Valor seleccionado: ${formatMoney(Number(topupAmount))}.`
+                        : "Selecciona un valor para continuar."}
+                    </p>
+                    {courierTopupAmounts.includes(Number(topupAmount)) &&
+                      (/^https?:\/\//i.test(
+                        courierTopupLinks[Number(topupAmount)] || "",
+                      ) ? (
+                        <a
+                          href={courierTopupLinks[Number(topupAmount)]}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => {
+                            setTopupStep("proof");
+                            setNotice(
+                              "El pago se abrió en otra pestaña. Al terminar, vuelve aquí para subir el comprobante.",
+                            );
+                          }}
+                          className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-white/10 bg-white/[0.04] px-4 text-sm font-bold text-neutral-100 transition hover:bg-white/[0.08]"
+                        >
+                          <CircleDollarSign size={17} />
+                          Pagar {formatMoney(Number(topupAmount))}
+                        </a>
+                      ) : (
+                        <div className="mt-3 space-y-3">
+                          <p className="text-center text-xs text-neutral-500">
+                            El enlace de pago para este valor aún no está configurado.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setTopupStep("proof")}
+                            className="w-full rounded-xl border border-white/10 bg-white/[0.04] px-4 py-3 text-sm font-bold text-neutral-100 transition hover:bg-white/[0.08]"
+                          >
+                            Continuar al comprobante
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                ) : (
+                  <>
+                    <div className="mt-4 flex items-center justify-between gap-3 rounded-xl bg-white/[0.04] px-4 py-3">
+                      <div>
+                        <p className="text-xs text-neutral-400">
+                          Monto de la recarga
+                        </p>
+                        <p className="mt-1 text-lg font-black text-white">
+                          {formatMoney(Number(topupAmount))}
+                        </p>
+                      </div>
                       <button
-                        key={amount}
                         type="button"
-                        onClick={() => setTopupAmount(String(amount))}
-                        className={`rounded-xl border px-2 py-3 text-xs font-black transition ${
-                          Number(topupAmount) === amount
-                            ? "border-primary-container bg-primary-container/20 text-white"
-                            : "border-primary-container/25 bg-primary-container/[0.04] text-white hover:border-primary-container/50 hover:bg-primary-container/[0.12]"
-                        }`}
+                        onClick={() => {
+                          setTopupStep("amount");
+                          setTopupProof(null);
+                          setTopupProofPreviewUrl("");
+                          if (topupProofInputRef.current) {
+                            topupProofInputRef.current.value = "";
+                          }
+                        }}
+                        className="rounded-lg px-3 py-2 text-xs font-semibold text-neutral-300 transition hover:bg-white/[0.06] hover:text-white"
                       >
-                        {formatMoney(amount)}
+                        Cambiar monto
                       </button>
+                    </div>
+                    <label className="mt-4 block text-xs font-semibold text-neutral-300">
+                      Comprobante (JPG, PNG, WebP o PDF; máximo 5 MB)
+                      <span className="mt-1 block text-[11px] font-normal text-neutral-500">
+                        Al volver del pago, adjunta aquí el comprobante para
+                        completar la solicitud.
+                      </span>
+                      <input
+                        ref={topupProofInputRef}
+                        required
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,application/pdf"
+                        disabled={busy}
+                        onChange={handleTopupProofChange}
+                        className="mt-2 block w-full text-xs text-neutral-400 file:mr-3 file:rounded-lg file:border-0 file:bg-white/10 file:px-3 file:py-2 file:text-xs file:font-bold file:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                      />
+                    </label>
+                    {topupProof && topupProofPreviewUrl && (
+                      <div className="mt-3 overflow-hidden rounded-xl border border-white/[0.08] bg-neutral-950">
+                        <div className="flex items-center justify-between gap-3 px-3 py-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-neutral-200">
+                              Vista previa del comprobante
+                            </p>
+                            <p
+                              title={topupProof.name}
+                              className="truncate text-[10px] text-neutral-500"
+                            >
+                              {topupProof.name} ·{" "}
+                              {(topupProof.size / (1024 * 1024)).toFixed(2)} MB
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTopupProof(null);
+                              setTopupProofPreviewUrl("");
+                              setErrorMessage("");
+                              if (topupProofInputRef.current) {
+                                topupProofInputRef.current.value = "";
+                              }
+                            }}
+                            className="shrink-0 rounded-lg px-2 py-1 text-xs font-semibold text-neutral-400 transition hover:bg-white/[0.06] hover:text-white"
+                          >
+                            Quitar
+                          </button>
+                        </div>
+                        {topupProof.type.startsWith("image/") ? (
+                          <img
+                            src={topupProofPreviewUrl}
+                            alt="Vista previa del comprobante seleccionado"
+                            className="max-h-80 w-full bg-neutral-900 object-contain"
+                          />
+                        ) : (
+                          <iframe
+                            src={topupProofPreviewUrl}
+                            title="Vista previa del comprobante PDF"
+                            className="h-80 w-full bg-white"
+                          />
+                        )}
+                      </div>
+                    )}
+                    <button
+                      type="submit"
+                      disabled={
+                        busy || summary?.has_pending_topup || !topupProof
+                      }
+                      className="mt-4 w-full rounded-xl bg-primary-container px-4 py-3 text-sm font-black text-on-primary transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {busy ? "Enviando..." : "Enviar comprobante"}
+                    </button>
+                  </>
+                )}
+              </form>
+            )}
+            {walletView === "movements" && (
+              <section className="rounded-2xl border border-white/[0.08] bg-neutral-900/50 p-5">
+                <div className="mb-4 flex items-center gap-2">
+                  <Activity size={18} className="text-primary-container" />
+                  <h2 className="font-black">Movimientos recientes</h2>
+                </div>
+                {ledger.length === 0 ? (
+                  <p className="py-10 text-center text-sm text-neutral-500">
+                    Aún no tienes movimientos en tu saldo.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-white/[0.06]">
+                    {ledger.map((entry) => (
+                      <div
+                        key={entry.id}
+                        className="flex items-center justify-between gap-4 py-3"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-neutral-200">
+                            {entry.description || entry.entry_type}
+                          </p>
+                          <p className="mt-1 text-[11px] text-neutral-500">
+                            {formatDate(entry.created_at)}
+                          </p>
+                        </div>
+                        <span
+                          className={`shrink-0 text-sm font-black ${
+                            Number(entry.amount) >= 0
+                              ? "text-primary-container"
+                              : "text-rose-300"
+                          }`}
+                        >
+                          {Number(entry.amount) > 0 ? "+" : ""}
+                          {formatMoney(entry.amount)}
+                        </span>
+                      </div>
                     ))}
                   </div>
-                  {Number(topupAmount) >= 5000 && Number(topupAmount) <= 50000 && (
-                    /^https?:\/\//i.test(courierTopupLinks[Number(topupAmount)] || "") ? (
-                      <button
-                        type="button"
-                        onClick={() => window.open(
-                          courierTopupLinks[Number(topupAmount)],
-                          "_blank",
-                          "noopener,noreferrer",
-                        )}
-                        className="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary-container px-4 text-sm font-black text-on-primary transition hover:brightness-110"
-                      >
-                        <CircleDollarSign size={17} />
-                        Pagar {formatMoney(Number(topupAmount))}
-                      </button>
-                    ) : (
-                      <p className="mt-3 text-center text-xs text-neutral-500">
-                        El enlace de pago para este valor aún no está configurado.
-                      </p>
-                    )
-                  )}
-                </div>
-                <label className="mt-3 block text-xs font-semibold text-neutral-300">
-                  Comprobante (imagen o PDF, máximo 5 MB)
-                  <input
-                    required
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp,application/pdf"
-                    onChange={(event) =>
-                      setTopupProof(event.target.files?.[0] || null)
-                    }
-                    className="mt-2 block w-full text-xs text-neutral-400 file:mr-3 file:rounded-lg file:border-0 file:bg-white/10 file:px-3 file:py-2 file:text-xs file:font-bold file:text-white"
-                  />
-                </label>
-                <button
-                  type="submit"
-                  disabled={busy || summary?.has_pending_topup}
-                  className="mt-4 w-full rounded-xl bg-primary-container px-4 py-3 text-sm font-black text-on-primary transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {busy ? "Enviando..." : "Enviar comprobante"}
-                </button>
-              </form>
-              </div>
-              <section className="rounded-2xl border border-white/[0.08] bg-neutral-900/50 p-5">
-              <div className="mb-4 flex items-center gap-2">
-                <Activity size={18} className="text-primary-container" />
-                <h2 className="font-black">Movimientos recientes</h2>
-              </div>
-              {ledger.length === 0 ? (
-                <p className="py-10 text-center text-sm text-neutral-500">
-                  Aún no tienes movimientos en tu saldo.
-                </p>
-              ) : (
-                <div className="divide-y divide-white/[0.06]">
-                  {ledger.map((entry) => (
-                    <div
-                      key={entry.id}
-                      className="flex items-center justify-between gap-4 py-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-neutral-200">
-                          {entry.description || entry.entry_type}
-                        </p>
-                        <p className="mt-1 text-[11px] text-neutral-500">
-                          {formatDate(entry.created_at)}
-                        </p>
-                      </div>
-                      <span
-                        className={`shrink-0 text-sm font-black ${
-                          Number(entry.amount) >= 0
-                            ? "text-primary-container"
-                            : "text-rose-300"
-                        }`}
-                      >
-                        {Number(entry.amount) > 0 ? "+" : ""}
-                        {formatMoney(entry.amount)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
+                )}
               </section>
-              {topups.length > 0 && (
-                <section className="rounded-2xl border border-white/[0.08] bg-neutral-900/50 p-5 lg:col-span-2">
-                <h2 className="mb-3 font-black">Solicitudes de recarga</h2>
-                <div className="divide-y divide-white/[0.06]">
-                  {topups.map((topup) => (
-                    <div
-                      key={topup.id}
-                      className="flex flex-wrap items-center justify-between gap-3 py-3"
-                    >
-                      <div>
-                        <p className="text-sm font-bold">
-                          {formatMoney(topup.amount)}
-                        </p>
-                        <p className="mt-1 text-xs text-neutral-500">
-                          {formatDate(topup.created_at)}
-                        </p>
-                      </div>
-                      <span className="rounded-full border border-white/10 px-3 py-1 text-xs font-bold text-neutral-300">
-                        {topup.status === "pending"
-                          ? "Pendiente"
-                          : topup.status === "approved"
-                            ? "Aprobada"
-                            : "Rechazada"}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                </section>
-              )}
+            )}
           </div>
         )}
 

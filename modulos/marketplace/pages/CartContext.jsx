@@ -10,6 +10,7 @@ import React, {
 } from "react";
 import { supabase } from "../../../src/lib/supabaseClient";
 import { calculateTipAmount } from "../../../src/lib/deliveryPricing";
+import { getOrderTrackingUrl } from "../../../src/lib/orderTracking";
 import {
   buildProductOptionGroups,
   getMissingProductOptionGroups,
@@ -983,14 +984,10 @@ export const CartProvider = ({ children }) => {
         lines.push("");
       }
 
-      const trackingLink =
-        typeof window !== "undefined"
-          ? `${window.location.origin}/marketplace/seguimiento?order=${encodeURIComponent(
-              pedido.numero,
-            )}&token=${encodeURIComponent(pedido.trackingToken)}`
-          : "";
-
-      lines.push(`\n*Rastrea tu pedido:* ${trackingLink}`);
+      const trackingLink = getOrderTrackingUrl(pedido.trackingToken);
+      if (trackingLink) {
+        lines.push(`\n*Seguimiento / código:* ${trackingLink}`);
+      }
       lines.push("\n\n\n\n*Envía tu pedido aqui --------->*");
 
       const message = lines.join("\n");

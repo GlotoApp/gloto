@@ -2,14 +2,16 @@
 
 ## Objetivo
 
-Evitar que un domiciliario marque un pedido como recogido o entregado sin
-confirmar el paso con la persona que corresponde. Cada transición requiere un
-código aleatorio de **4 dígitos**, validado en el servidor:
+Registrar quién recoge y entrega cada pedido. La recogida requiere un código
+aleatorio de **4 dígitos** validado en el servidor; el requisito del código de
+entrega depende del tipo de domiciliario:
 
 1. **Recogida en la tienda:** el domiciliario solicita el código al personal de
    la tienda y lo introduce en su portal.
-2. **Entrega al cliente:** el cliente comunica su código al domiciliario, quien
-   lo introduce antes de finalizar el pedido.
+2. **Entrega al cliente:** los domiciliarios de pedidos públicos validan el
+   código del cliente. El domiciliario vinculado a la tienda puede finalizar
+   sus pedidos asignados sin pedirlo; el servidor registra su identidad y la
+   entrega.
 
 El código no sustituye la asignación del pedido ni la autenticación del
 domiciliario. Es una confirmación adicional para vincular cada cambio de estado
@@ -27,7 +29,7 @@ La propuesta conserva esa secuencia:
 ```text
 available -- aceptar pedido --> assigned
 assigned  -- código de recogida válido --> picked_up
-picked_up -- código de entrega válido --> delivered
+picked_up -- entrega de tienda: registrar asignado; pública: código válido --> delivered
 ```
 
 Aceptar un pedido **no** debe contar como recogerlo. Los métodos de recogida en
@@ -58,21 +60,26 @@ entrega físicamente el pedido.
 ### 2. Entrega al cliente
 
 1. El servidor genera un código de entrega distinto al de recogida.
-2. El cliente lo ve en el **seguimiento privado del pedido**, debajo del estado
-   del pedido cuando aparece **En camino** (después de confirmar la recogida).
-   Se muestra en un bloque llamado **Código para recibir tu pedido**. La página
-   lo obtiene mediante una operación específica que valida el token de
-   seguimiento del cliente; no se añade a la consulta general del pedido.
-3. El código no se incluye en las respuestas del portal del domiciliario, en
+2. Solo si el pedido tiene un domiciliario público asignado, el cliente ve en
+   el seguimiento una tarjeta llamada **Código para recibir tu pedido**.
+   Mientras el estado sea **Asignado**, la tarjeta avisa que el código aparecerá
+   cuando el domiciliario recoja el pedido. Al pasar a **En camino**, muestra
+   el código consultado con el token privado de seguimiento.
+3. En los pedidos asignados a un domiciliario de la tienda no se muestra la
+   tarjeta ni se entrega el código al cliente.
+4. El código no se incluye en las respuestas del portal del domiciliario, en
    las funciones generales de listado de pedidos ni en las notificaciones
    visibles para el domiciliario.
-4. Al llegar, el domiciliario solicita el código al cliente y lo introduce en
+5. Al llegar, el domiciliario público solicita el código al cliente y lo introduce en
    el portal.
-5. El servidor valida el código y que el domiciliario tenga asignado ese pedido.
-   Solo entonces cambia el estado a `delivered`.
+6. Para pedidos públicos, el servidor valida el código y la asignación antes de
+   cambiar el estado a `delivered`. Para pedidos de tienda, el portal permite
+   finalizar sin pedir ese código; el servidor exige que el domiciliario siga
+   asignado al pedido, cambia el estado y registra quién lo entregó.
 
-El código de entrega debe estar disponible para el cliente antes de que el
-domiciliario lo solicite, pero no en los datos que recibe el domiciliario.
+El código de entrega solo está disponible para el cliente cuando el pedido
+tiene un domiciliario público asignado. El domiciliario vinculado a la tienda
+no lo recibe ni tiene que pedirlo.
 
 ## Cambios técnicos previstos
 
@@ -130,13 +137,17 @@ privados y públicos. La transición de estado y la verificación del código de
 ocurrir en una sola transacción:
 
 - `assigned` a `picked_up`: exigir código de recogida.
-- `picked_up` a `delivered`: exigir código de entrega.
-- Rechazar códigos ausentes, incorrectos, ya usados o de otro pedido.
+- `picked_up` a `delivered`: exigir código de entrega en pedidos públicos;
+  para pedidos asignados por una tienda, validar la asignación del
+  domiciliario, completar el estado y auditar quién hizo la entrega.
+- Rechazar códigos ausentes, incorrectos, ya usados o de otro pedido en los
+  pasos que requieren código.
 - Confirmar en servidor que `auth.uid()` corresponde al domiciliario asignado,
   que el pedido admite esa transición y que no fue cancelado o reasignado.
 - Consumir el código al validarlo y cambiar el estado atómicamente. Dos
   solicitudes simultáneas no deben poder validar el mismo paso dos veces.
-- Aplicar las mismas reglas a ambos tipos de pedido: de tienda y público.
+- Exigir el código de recogida en ambos tipos de pedido y el código de entrega
+  solo en pedidos públicos.
 - Impedir que otra ruta de escritura permita marcar una entrega como recogida o
   entregada sin pasar por esta validación. Las excepciones administrativas, si
   se necesitan, deben ser explícitas, autorizadas y auditadas.
@@ -155,7 +166,7 @@ la transición sin código válido.
   que consultan pedidos para domiciliarios.
 - Mostrar el código de recogida solo a empleados autorizados del negocio
   asociado al pedido; mostrar el de entrega solo al cliente mediante el canal
-  de seguimiento autorizado.
+  de seguimiento autorizado y únicamente para pedidos públicos.
 - Registrar los intentos y las verificaciones sin incluir el código escrito.
 
 El límite de intentos y el tiempo de bloqueo son valores iniciales y pueden
@@ -163,9 +174,9 @@ ajustarse antes de desplegar la migración.
 
 ## Archivos y áreas actualizados
 
-- `modulos/empleados/PortalDomiciliario.jsx`: pedir el código antes de ejecutar
-  **Recogí el pedido** y **Entregado**, mostrar errores del servidor y no
-  cambiar la interfaz a estado completado antes de recibir confirmación.
+- `modulos/empleados/PortalDomiciliario.jsx`: pedir el código de recogida para
+  todos los pedidos y el de entrega solo para pedidos públicos; en los pedidos
+  de tienda, registrar al domiciliario asignado al marcar **Entregado**.
 - `modulos/pos/Ordenes.jsx`: mostrar el bloque **Código de recogida para el
   domiciliario** al detalle de cada pedido de domicilio asignado, visible solo
   para personal autorizado del negocio. La interfaz tampoco debe permitir al
@@ -177,6 +188,14 @@ ajustarse antes de desplegar la migración.
   crear la tabla privada y su auditoría, la clave aleatoria de servidor dentro
   del esquema privado `gloto_private`, los RPC de consulta autorizada y
   verificación, y los triggers que impiden omitir el código.
+- `supabase/migrations/20261201000200_store_courier_delivery_without_code.sql`:
+  permite a los domiciliarios asignados por una tienda finalizar la entrega
+  sin código y registra al actor y el método usado; las entregas públicas
+  siguen validando el código del cliente.
+- `supabase/migrations/20261201000400_public_courier_tracking_code_visibility.sql`:
+  muestra la tarjeta informativa y el código solo en pedidos asignados a
+  domiciliarios públicos, y bloquea la consulta del código para pedidos de
+  domiciliarios de tienda.
 
 Las referencias actuales del flujo incluyen `claim_domiciliario_order`,
 `claim_public_courier_order`, `set_domiciliario_order_status` y
@@ -198,8 +217,11 @@ cliente.
 
 - Un pedido asignado no puede pasar a `picked_up` sin el código correcto de
   recogida.
-- Un pedido recogido no puede pasar a `delivered` sin el código correcto de
-  entrega.
+- Un domiciliario de tienda solo puede finalizar un pedido que tenga asignado;
+  el evento de entrega registra su identidad sin solicitarle el código del
+  cliente.
+- Un domiciliario público no puede pasar a `delivered` sin el código correcto
+  de entrega.
 - Un código de recogida no sirve para entregar, ni viceversa; tampoco sirve en
   otro pedido o después de usarse.
 - Un código incorrecto, una sesión de otro domiciliario o una solicitud
@@ -210,8 +232,8 @@ cliente.
   no puede consultar el código de recogida de otro negocio.
 - La interfaz solo muestra el nuevo estado después de que Supabase confirme la
   operación.
-- Los pedidos públicos y los asignados directamente por una tienda aplican las
-  mismas verificaciones.
+- Los pedidos públicos y los asignados directamente por una tienda exigen el
+  código de recogida; solo los públicos exigen también el de entrega.
 
 ## Estado de implementación
 
