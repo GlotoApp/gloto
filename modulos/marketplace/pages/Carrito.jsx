@@ -37,6 +37,8 @@ const METODOS_PAGO = [
 
 const Carrito = ({ onIrAPagar, tiendaAbierta = true }) => {
   const [imageError, setImageError] = useState(false);
+  const [isStartingCheckout, setIsStartingCheckout] = useState(false);
+  const [checkoutStartError, setCheckoutStartError] = useState("");
 
   const {
     carrito,
@@ -132,10 +134,26 @@ const Carrito = ({ onIrAPagar, tiendaAbierta = true }) => {
 
   const items = productos.filter((p) => carrito[p.id] > 0);
 
-  const handlePedir = () => {
-    if (!tiendaAbierta || !puedeHacerPedido) return;
-    // TODO: conectar con el envío real del pedido (API / backend).
-    if (onIrAPagar) onIrAPagar();
+  const handlePedir = async () => {
+    if (
+      !tiendaAbierta ||
+      !puedeHacerPedido ||
+      !onIrAPagar ||
+      isStartingCheckout
+    ) {
+      return;
+    }
+    setIsStartingCheckout(true);
+    setCheckoutStartError("");
+    try {
+      await onIrAPagar();
+    } catch (error) {
+      console.error("No se pudo abrir la información de entrega:", error);
+      setIsStartingCheckout(false);
+      setCheckoutStartError(
+        "No se pudo abrir la información de entrega. Inténtalo nuevamente.",
+      );
+    }
   };
 
   return createPortal(
@@ -915,37 +933,70 @@ const Carrito = ({ onIrAPagar, tiendaAbierta = true }) => {
             </p>
           )}
 
+          {checkoutStartError && (
+            <p
+              role="alert"
+              style={{
+                fontSize: "11.5px",
+                color: "#fca5a5",
+                marginBottom: "10px",
+                textAlign: "center",
+              }}
+            >
+              {checkoutStartError}
+            </p>
+          )}
+
           <button
             type="button"
             onClick={handlePedir}
-            disabled={!tiendaAbierta || !puedeHacerPedido || hayFilaSinMetodo}
+            disabled={
+              !tiendaAbierta ||
+              !puedeHacerPedido ||
+              hayFilaSinMetodo ||
+              isStartingCheckout
+            }
             style={{
               width: "100%",
               padding: "14px",
               borderRadius: "100px",
               background:
-                !tiendaAbierta || !puedeHacerPedido || hayFilaSinMetodo
+                !tiendaAbierta ||
+                !puedeHacerPedido ||
+                hayFilaSinMetodo ||
+                isStartingCheckout
                   ? "rgba(124,58,237,0.25)"
                   : "#7c3aed",
               color:
-                !tiendaAbierta || !puedeHacerPedido || hayFilaSinMetodo
+                !tiendaAbierta ||
+                !puedeHacerPedido ||
+                hayFilaSinMetodo ||
+                isStartingCheckout
                   ? "rgba(255,255,255,0.5)"
                   : "#fff",
               fontWeight: 800,
               fontSize: "14px",
               border: "none",
               cursor:
-                !tiendaAbierta || !puedeHacerPedido || hayFilaSinMetodo
+                !tiendaAbierta ||
+                !puedeHacerPedido ||
+                hayFilaSinMetodo ||
+                isStartingCheckout
                   ? "not-allowed"
                   : "pointer",
               boxShadow:
-                !tiendaAbierta || !puedeHacerPedido || hayFilaSinMetodo
+                !tiendaAbierta ||
+                !puedeHacerPedido ||
+                hayFilaSinMetodo ||
+                isStartingCheckout
                   ? "none"
                   : "0 8px 32px rgba(124,58,237,0.45)",
               transition: "all 0.15s",
             }}
           >
-            {!tiendaAbierta
+            {isStartingCheckout
+              ? "Preparando entrega..."
+              : !tiendaAbierta
               ? "Tienda cerrada"
               : `Confirmar · ${fmt(totalPrecio)}`}
           </button>

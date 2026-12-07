@@ -81,7 +81,7 @@ export const formatKitchenOptionGroup = ({ groupName, options }) => {
   return groupName ? `${groupName}: ${joinedOptions}` : joinedOptions;
 };
 
-const KitchenComanda = ({ orden, labelData, logoUrl }) => {
+const KitchenComanda = ({ ordenes, logoUrl }) => {
   const formatPrice = (value) =>
     new Intl.NumberFormat("es-CO", {
       style: "currency",
@@ -93,12 +93,17 @@ const KitchenComanda = ({ orden, labelData, logoUrl }) => {
     <html lang="es">
       <head>
         <meta charSet="utf-8" />
-        <title>Comanda {orden.id}</title>
+        <title>
+          {ordenes.length === 1
+            ? `Comanda ${ordenes[0].orden.id}`
+            : `${ordenes.length} comandas`}
+        </title>
         <style>{`
           * { box-sizing: border-box; }
           html, body { width: 100%; margin: 0; padding: 0; background: #fff; color: #111; }
           body { font-family: Arial, Helvetica, sans-serif; }
           .comanda { width: 100%; padding: 3mm 3.5mm; overflow-wrap: anywhere; }
+          .comanda + .comanda { border-top: 1px dashed #111; }
           .business-logo { display: block; max-width: 72%; max-height: 18mm; width: auto; height: auto; object-fit: contain; margin: 0 auto 3mm; }
           .header { padding: 0 0 2.5mm; border-bottom: 1px dashed #333; text-align: center; }
           .order-type { display: inline-block; margin: 0; padding: 1.5mm 3mm; border: 1px solid #111; font-size: 12pt; line-height: 1.1; font-weight: 800; overflow-wrap: anywhere; }
@@ -130,86 +135,99 @@ const KitchenComanda = ({ orden, labelData, logoUrl }) => {
         `}</style>
       </head>
       <body>
-        <main className="comanda">
-          {logoUrl && (
-            <img
-              className="business-logo"
-              src={logoUrl}
-              alt="Logo del negocio"
-            />
-          )}
-          <div className="header">
-            <p className="order-type">
-              {labelData?.label || "Mesa"}
-              {orden.tipoEntrega === "table" && orden.mesa !== "-"
-                ? ` · ${orden.mesa}`
-                : ""}
-            </p>
-            <div className="order-id">#{orden.id}</div>
-            <p className="customer">
-              <strong>Cliente:</strong> {orden.cliente}
-            </p>
-          </div>
-          {orden.notasGenerales && (
-            <div className="notes-block">
-              <span className="notes-title">OBSERVACIONES</span>
-              {orden.notasGenerales}
+        {ordenes.map(({ orden, labelData }, index) => (
+          <main
+            className="comanda"
+            key={orden.databaseId || orden.id || index}
+          >
+            {logoUrl && (
+              <img
+                className="business-logo"
+                src={logoUrl}
+                alt="Logo del negocio"
+              />
+            )}
+            <div className="header">
+              <p className="order-type">
+                {labelData?.label || "Mesa"}
+                {orden.tipoEntrega === "table" && orden.mesa !== "-"
+                  ? ` · ${orden.mesa}`
+                  : ""}
+              </p>
+              <div className="order-id">#{orden.id}</div>
+              <p className="customer">
+                <strong>Cliente:</strong> {orden.cliente}
+              </p>
             </div>
-          )}
-          <section className="items">
-            {orden.items.map((item, index) => {
-              const subtotal =
-                (Number(item.price) || 0) * (Number(item.qty) || 0);
+            {orden.notasGenerales && (
+              <div className="notes-block">
+                <span className="notes-title">OBSERVACIONES</span>
+                {orden.notasGenerales}
+              </div>
+            )}
+            <section className="items">
+              {orden.items.map((item, index) => {
+                const subtotal =
+                  (Number(item.price) || 0) * (Number(item.qty) || 0);
 
-              return (
-                <article
-                  className={`item${item.delivered ? " item-dispatched" : ""}`}
-                  key={item.databaseId || `${item.name}-${index}`}
-                >
-                  <div className="quantity">
-                    {item.qty}
-                    <span className="unit">{item.unit || "UNIDAD"}</span>
-                  </div>
-                  <div className="item-content">
-                    <div className="product-line">
-                      <span className="product-name">{item.name}</span>
-                      {" - "}
-                      <span className="item-price">
-                        {formatPrice(subtotal)}
-                      </span>
+                return (
+                  <article
+                    className={`item${item.delivered ? " item-dispatched" : ""}`}
+                    key={item.databaseId || `${item.name}-${index}`}
+                  >
+                    <div className="quantity">
+                      {item.qty}
+                      <span className="unit">{item.unit || "UNIDAD"}</span>
                     </div>
-                    {groupKitchenOptions(item.opciones || []).map(
-                      (optionGroup, optionIndex) => (
-                        <div
-                          className="option"
-                          key={`${item.databaseId || index}-option-${optionIndex}`}
-                        >
-                          + {formatKitchenOptionGroup(optionGroup)}
-                        </div>
-                      ),
+                    <div className="item-content">
+                      <div className="product-line">
+                        <span className="product-name">{item.name}</span>
+                        {" - "}
+                        <span className="item-price">
+                          {formatPrice(subtotal)}
+                        </span>
+                      </div>
+                      {groupKitchenOptions(item.opciones || []).map(
+                        (optionGroup, optionIndex) => (
+                          <div
+                            className="option"
+                            key={`${item.databaseId || index}-option-${optionIndex}`}
+                          >
+                            + {formatKitchenOptionGroup(optionGroup)}
+                          </div>
+                        ),
+                      )}
+                    </div>
+                    {item.nota && (
+                      <div className="product-note">
+                        <span className="product-note-label">Nota: </span>
+                        {item.nota}
+                      </div>
                     )}
-                  </div>
-                  {item.nota && (
-                    <div className="product-note">
-                      <span className="product-note-label">Nota: </span>
-                      {item.nota}
-                    </div>
-                  )}
-                </article>
-              );
-            })}
-          </section>
-          <div className="footer">
-            <p>HECHO CON SISTEMA GLOTO</p>
-            <p>FIN DE LA COMANDA</p>
-          </div>
-        </main>
+                  </article>
+                );
+              })}
+            </section>
+            <div className="footer">
+              <p>HECHO CON SISTEMA GLOTO</p>
+              <p>FIN DE LA COMANDA</p>
+            </div>
+          </main>
+        ))}
       </body>
     </html>
   );
 };
 
 export const printKitchenComanda = (orden, labelData, logoUrl) => {
+  printKitchenComandas([{ orden, labelData }], logoUrl);
+};
+
+export const printKitchenComandas = (comandas, logoUrl) => {
+  if (!Array.isArray(comandas) || comandas.length === 0) {
+    throw new Error("Selecciona al menos una orden para imprimir.");
+  }
+
   const iframe = document.createElement("iframe");
   Object.assign(iframe.style, {
     position: "fixed",
@@ -258,8 +276,8 @@ export const printKitchenComanda = (orden, labelData, logoUrl) => {
           printWindow.requestAnimationFrame(resolve),
         ),
       );
-      const comanda = iframeDocument.querySelector(".comanda");
-      if (!comanda) {
+      const printedComandas = iframeDocument.querySelectorAll(".comanda");
+      if (printedComandas.length !== comandas.length) {
         throw new Error("No se encontró el contenido de la comanda.");
       }
       const pageSize = iframeDocument.createElement("style");
@@ -270,7 +288,7 @@ export const printKitchenComanda = (orden, labelData, logoUrl) => {
     } catch (error) {
       console.error("Error preparando la impresión de la comanda:", error);
       window.alert(
-        error.message || "No se pudo preparar la comanda para imprimir.",
+        error.message || "No se pudieron preparar las comandas para imprimir.",
       );
       removeIframe();
     }
@@ -279,7 +297,7 @@ export const printKitchenComanda = (orden, labelData, logoUrl) => {
   iframeDocument.open();
   iframeDocument.write(
     `<!doctype html>${renderToStaticMarkup(
-      <KitchenComanda orden={orden} labelData={labelData} logoUrl={logoUrl} />,
+      <KitchenComanda ordenes={comandas} logoUrl={logoUrl} />,
     )}`,
   );
   iframeDocument.close();

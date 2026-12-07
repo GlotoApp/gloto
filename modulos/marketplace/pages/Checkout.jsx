@@ -205,6 +205,8 @@ const Checkout = ({ onVolver, onConfirmar }) => {
   const floorTablesRef = useRef(floorTables);
   const [routeError, setRouteError] = useState("");
   const [locationError, setLocationError] = useState("");
+  const [showLocationPermissionModal, setShowLocationPermissionModal] =
+    useState(false);
   const [addressSuggestions, setAddressSuggestions] = useState([]);
   const [isSearchingAddress, setIsSearchingAddress] = useState(false);
   const [isResolvingAddress, setIsResolvingAddress] = useState(false);
@@ -1043,7 +1045,18 @@ const Checkout = ({ onVolver, onConfirmar }) => {
               <button
                 key={id}
                 type="button"
-                onClick={() => setMetodoEntrega(id)}
+                onClick={() => {
+                  setMetodoEntrega(id);
+                  if (
+                    id === "domicilio" &&
+                    !destination &&
+                    !isLocating &&
+                    !isResolvingAddress
+                  ) {
+                    setLocationError("");
+                    setShowLocationPermissionModal(true);
+                  }
+                }}
                 style={{
                   background: activo ? "rgba(124,58,237,0.15)" : "#131313",
                   color: activo ? "#fff" : "rgba(255,255,255,0.7)",
@@ -1906,6 +1919,132 @@ const Checkout = ({ onVolver, onConfirmar }) => {
           )}
         </button>
         </div>
+        {showLocationPermissionModal && (
+          <div
+            role="presentation"
+            style={{
+              position: "fixed",
+              inset: 0,
+              zIndex: 300,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              padding: "20px",
+              background: "rgba(0,0,0,0.72)",
+            }}
+          >
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="location-permission-title"
+              aria-describedby="location-permission-description"
+              style={{
+                width: "100%",
+                maxWidth: "360px",
+                padding: "20px",
+                border: "1px solid rgba(255,255,255,0.12)",
+                borderRadius: "18px",
+                background: "#151515",
+                boxShadow: "0 18px 50px rgba(0,0,0,0.5)",
+              }}
+            >
+              <div
+                aria-hidden="true"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  width: "46px",
+                  height: "46px",
+                  marginBottom: "14px",
+                  borderRadius: "14px",
+                  background: "rgba(124,58,237,0.16)",
+                  color: "#c4b5fd",
+                }}
+              >
+                <LocateFixed size={23} />
+              </div>
+              <h2
+                id="location-permission-title"
+                style={{ margin: "0 0 8px", fontSize: "16px", fontWeight: 800 }}
+              >
+                Ubicación para tu domicilio
+              </h2>
+              <p
+                id="location-permission-description"
+                style={{
+                  margin: "0 0 12px",
+                  color: "rgba(255,255,255,0.7)",
+                  fontSize: "13px",
+                  lineHeight: 1.5,
+                }}
+              >
+                Completamos tu dirección y calculamos el domicilio. Tu navegador
+                te pedirá permiso.
+              </p>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "7px",
+                  marginBottom: "18px",
+                  color: "rgba(255,255,255,0.55)",
+                  fontSize: "11px",
+                }}
+              >
+                <MapPin size={14} aria-hidden="true" />
+                <span>También puedes marcar el punto en el mapa.</span>
+              </div>
+              <div style={{ display: "flex", gap: "10px" }}>
+                <button
+                  type="button"
+                  onClick={() => setShowLocationPermissionModal(false)}
+                  style={{
+                    flex: 1,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "6px",
+                    padding: "11px",
+                    borderRadius: "10px",
+                    background: "#242424",
+                    color: "#fff",
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  <X size={14} aria-hidden="true" />
+                  Ahora no
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowLocationPermissionModal(false);
+                    locateCustomer();
+                  }}
+                  style={{
+                    flex: 1,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    gap: "6px",
+                    padding: "11px",
+                    borderRadius: "10px",
+                    background: "#7c3aed",
+                    color: "#fff",
+                    fontSize: "12px",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                  }}
+                >
+                  <LocateFixed size={14} aria-hidden="true" />
+                  Permitir ubicación
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
       </div>
     </div>,
     document.body,

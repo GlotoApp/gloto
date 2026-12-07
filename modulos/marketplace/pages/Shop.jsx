@@ -21,7 +21,7 @@ import { getOrderTrackingPath } from "../../../src/lib/orderTracking";
 import { useCart } from "./CartContext";
 
 const Carrito = lazy(() => import("./Carrito"));
-const Checkout = lazy(() => import("./Checkout"));
+const loadCheckout = () => import("./Checkout");
 const ProductoDetalle = lazy(() => import("./ProductoDetalle"));
 
 const TIENDA_INFO = {
@@ -371,6 +371,23 @@ const Shop = () => {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [confirmCambioOpen, setConfirmCambioOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
+  const [CheckoutView, setCheckoutView] = useState(null);
+  useEffect(() => {
+    if (!cartOpen || CheckoutView) return undefined;
+    let active = true;
+    loadCheckout()
+      .then(({ default: checkoutComponent }) => {
+        if (active) setCheckoutView(() => checkoutComponent);
+      })
+      .catch((error) => {
+        if (active) {
+          console.error("No se pudo precargar la vista de entrega:", error);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [cartOpen, CheckoutView]);
   const [productoDetalle, setProductoDetalle] = useState(null);
   const [seguimientoOpen, setSeguimientoOpen] = useState(false);
   const [cartPulse, setCartPulse] = useState(false);
@@ -2923,8 +2940,10 @@ const Shop = () => {
         <Suspense fallback={<div role="status">Cargando carrito...</div>}>
           <Carrito
             tiendaAbierta={tiendaData.isOpen}
-            onIrAPagar={() => {
+            onIrAPagar={async () => {
               if (!tiendaData.isOpen) return;
+              const { default: checkoutComponent } = await loadCheckout();
+              setCheckoutView(() => checkoutComponent);
               cerrarCarrito();
               setCheckoutOpen(true);
             }}
@@ -2933,9 +2952,8 @@ const Shop = () => {
       )}
 
       {/* ── CHECKOUT / MÉTODO DE ENTREGA (pantalla completa) ── */}
-      {checkoutOpen && (
-        <Suspense fallback={<div role="status">Cargando pago...</div>}>
-          <Checkout
+      {checkoutOpen && CheckoutView && (
+          <CheckoutView
             onVolver={() => {
               setCheckoutOpen(false);
               abrirCarrito();
@@ -2969,7 +2987,6 @@ const Shop = () => {
               }
             }}
           />
-        </Suspense>
       )}
 
       {/* ── DETALLE DE PRODUCTO (imagen grande, variantes, indicaciones) ── */}

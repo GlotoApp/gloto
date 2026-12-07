@@ -2510,11 +2510,12 @@ export default function MesasPOS() {
                         >
                           {table.order ? status.label : "Disponible"}
                         </span>
-                        {table.order?.total > 0 && (
-                          <span className="mt-0.5 text-[8px] font-bold text-slate-300">
-                            {fmt(table.order.total)}
-                          </span>
-                        )}
+                        {table.order?.comanda?.length > 0 &&
+                          calc(table.order.comanda) > 0 && (
+                            <span className="mt-0.5 text-[8px] font-bold text-slate-300">
+                              {fmt(calc(table.order.comanda))}
+                            </span>
+                          )}
                       </button>
                       {isEditingFloor && table.id && (
                         <button

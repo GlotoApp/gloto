@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
 import {
   Clock,
   Flame,
   CheckCircle2,
-  RotateCcw,
+  ArrowLeft,
   ChevronRight,
   Monitor,
   Hash,
@@ -12,7 +12,10 @@ import {
   FileText,
   Volume2,
   X,
+  MoreVertical,
+  ExternalLink,
 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { supabase } from "../../src/lib/supabaseClient";
 import { useAuth } from "../../src/components/AuthContext";
 import { getEnabledDeliveryMethods } from "../../src/lib/deliveryMethods";
@@ -22,7 +25,9 @@ import {
   getKitchenOptionLabel,
   groupKitchenOptions,
   printKitchenComanda,
+  printKitchenComandas,
 } from "./KitchenComanda";
+import { printOrderInvoice } from "./OrderInvoice";
 
 const normalizeDeliveryType = (order) => {
   const metadataMethod = order.metadata?.metodoEntrega;
@@ -52,6 +57,72 @@ const normalizeKitchenStatus = (status) => {
   return null;
 };
 
+const getOrderMetadata = (order) => {
+  if (order.metadata && typeof order.metadata === "object") {
+    return order.metadata;
+  }
+  if (typeof order.metadata !== "string") return {};
+
+  try {
+    const metadata = JSON.parse(order.metadata);
+    return metadata && typeof metadata === "object" ? metadata : {};
+  } catch (error) {
+    console.error(`Error leyendo los datos de la orden ${order.id}:`, error);
+    return {};
+  }
+};
+
+const mapOrderToInvoice = (order) => {
+  const metadata = getOrderMetadata(order);
+  const createdAt = order.created_at ? new Date(order.created_at) : null;
+
+  return {
+    id: order.id,
+    numeroFactura:
+      order.order_number || `ORD-${String(order.id).slice(0, 8).toUpperCase()}`,
+    metodoEntrega: normalizeDeliveryType(order),
+    horaIngreso: createdAt
+      ? createdAt.toLocaleString("es-CO", {
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+        })
+      : "",
+    cliente: order.customer_name || "Consumidor final",
+    telefono: order.customer_phone || "",
+    deliveryAddress: order.delivery_address || "",
+    deliveryInstructions:
+      order.delivery_instructions ||
+      order.delivery_reference ||
+      order.reference ||
+      metadata.referencia ||
+      metadata.reference ||
+      "",
+    deliveryMapLink: order.linkmaps || metadata.linkmaps || "",
+    deliveryLocation: metadata.delivery_location || null,
+    deliveryFee: Number(order.delivery_fee || 0),
+    tipAmount: Number(order.tip_amount || 0),
+    tipPercent: Number(metadata.tip_percent || 0),
+    paymentMethods: Array.isArray(metadata.payment_methods)
+      ? metadata.payment_methods
+      : [],
+    metodoPago: order.payment_method || "",
+    mesa: order.mesa || "",
+    punto: order.punto || "",
+    observaciones: order.notes || "",
+    items: (order.order_items || []).map((item) => ({
+      ...item,
+      quantity: Number(item.quantity || 0),
+      unit_price: Number(item.unit_price || 0),
+      init_price: item.init_price == null ? null : Number(item.init_price),
+      options: Array.isArray(item.options) ? item.options : [],
+      notes: item.notes || "",
+    })),
+  };
+};
+
 const mapOrderToKitchen = (
   order,
   optionPricesByProduct = {},
@@ -75,6 +146,7 @@ const mapOrderToKitchen = (
     String(order.status || "pending").toLowerCase(),
   ),
   tipoEntrega: normalizeDeliveryType(order),
+  invoiceData: mapOrderToInvoice(order),
   prioridad: "normal",
   notasGenerales: order.notes || "",
   items: (order.order_items || []).map((item) => ({
@@ -83,8 +155,7 @@ const mapOrderToKitchen = (
     batchSequence: Number(item.order_batches?.sequence_number || 0),
     qty: Number(item.quantity) || 0,
     unit:
-      item.unit_name &&
-      String(item.unit_name).trim().toUpperCase() !== "UNIDAD"
+      item.unit_name && String(item.unit_name).trim().toUpperCase() !== "UNIDAD"
         ? item.unit_name
         : unitsByProduct[item.product_id] || item.unit_name || "UNIDAD",
     delivered: Boolean(item.kitchen_dispatched),
@@ -104,6 +175,12 @@ export default function KitchenPanel() {
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [businessLogoUrl, setBusinessLogoUrl] = useState("");
+  const [invoiceBusiness, setInvoiceBusiness] = useState({
+    name: "",
+    logoUrl: "",
+    address: "",
+    phone: "",
+  });
   const [enabledDeliveryMethods, setEnabledDeliveryMethods] = useState(
     getEnabledDeliveryMethods(),
   );
@@ -115,6 +192,8 @@ export default function KitchenPanel() {
   const knownOrderIdsRef = useRef(new Set());
   const initializedOrdersRef = useRef(false);
   const recargaRealtimeRef = useRef(null);
+  const ordenesLoadVersionRef = useRef(0);
+  const optimisticStatusByOrderRef = useRef(new Map());
 
   const deliveryLabels = {
     table: { label: "Mesa", icon: "table_bar", color: "emerald" },
@@ -165,6 +244,11 @@ export default function KitchenPanel() {
 
   const [ordenes, setOrdenes] = useState([]);
   const [pendingActionByOrder, setPendingActionByOrder] = useState({});
+  const [selectionColumn, setSelectionColumn] = useState(null);
+  const [selectedOrderIds, setSelectedOrderIds] = useState(() => new Set());
+  const [openColumnMenu, setOpenColumnMenu] = useState(null);
+  const [movingSelectedOrders, setMovingSelectedOrders] = useState(false);
+  const [selectionError, setSelectionError] = useState("");
 
   const reproducirAlerta = () => {
     if (typeof window === "undefined") return;
@@ -225,9 +309,12 @@ export default function KitchenPanel() {
   };
 
   const cargarOrdenes = async () => {
+    const loadVersion = ++ordenesLoadVersionRef.current;
     if (!user?.id) {
+      optimisticStatusByOrderRef.current.clear();
       setOrdenes([]);
       setBusinessLogoUrl("");
+      setInvoiceBusiness({ name: "", logoUrl: "", address: "", phone: "" });
       setLoadingOrders(false);
       return;
     }
@@ -239,16 +326,19 @@ export default function KitchenPanel() {
         .eq("id", user.id)
         .maybeSingle();
 
+      if (loadVersion !== ordenesLoadVersionRef.current) return;
       if (profileError || !profile?.business_id) {
+        optimisticStatusByOrderRef.current.clear();
         setOrdenes([]);
         setBusinessLogoUrl("");
+        setInvoiceBusiness({ name: "", logoUrl: "", address: "", phone: "" });
         return;
       }
       businessIdRef.current = profile.business_id;
 
       const { data: businessInfo, error: businessInfoError } = await supabase
         .from("business_info")
-        .select("delivery_methods")
+        .select("delivery_methods, address, whatsapp_phone")
         .eq("business_id", profile.business_id)
         .maybeSingle();
       if (businessInfoError) throw businessInfoError;
@@ -258,7 +348,7 @@ export default function KitchenPanel() {
 
       const { data: business, error: businessError } = await supabase
         .from("businesses")
-        .select("sound_enabled, logo_url")
+        .select("name, sound_enabled, logo_url")
         .eq("id", profile.business_id)
         .maybeSingle();
 
@@ -271,6 +361,12 @@ export default function KitchenPanel() {
           setSoundEnabled(business.sound_enabled);
         }
       }
+      setInvoiceBusiness({
+        name: business?.name || "",
+        logoUrl: business?.logo_url || "",
+        address: businessInfo?.address || "",
+        phone: businessInfo?.whatsapp_phone || "",
+      });
 
       const { data, error } = await supabase
         .from("orders")
@@ -283,6 +379,7 @@ export default function KitchenPanel() {
         .order("created_at", { ascending: true });
 
       if (error) throw error;
+      if (loadVersion !== ordenesLoadVersionRef.current) return;
       const kitchenOrders = (data || []).filter((order) => {
         if (order.order_type !== "table") return true;
         if (order.table_status === null || order.table_status === undefined) {
@@ -329,7 +426,10 @@ export default function KitchenPanel() {
           );
         }
         if (productsError) {
-          console.error("Error cargando unidades de productos para cocina:", productsError);
+          console.error(
+            "Error cargando unidades de productos para cocina:",
+            productsError,
+          );
           throw productsError;
         }
 
@@ -357,6 +457,7 @@ export default function KitchenPanel() {
           );
         });
       }
+      if (loadVersion !== ordenesLoadVersionRef.current) return;
       const nuevosPedidos = kitchenOrders.filter((order) => {
         const status = String(order.status || "").toLowerCase();
         return (
@@ -374,21 +475,48 @@ export default function KitchenPanel() {
         reproducirAlerta();
       }
       initializedOrdersRef.current = true;
+      const mappedOrders = kitchenOrders.map((order) =>
+        mapOrderToKitchen(order, optionPricesByProduct, unitsByProduct),
+      );
       setOrdenes(
-        kitchenOrders
-          .map((order) =>
-            mapOrderToKitchen(order, optionPricesByProduct, unitsByProduct),
-          )
+        mappedOrders
+          .map((order) => {
+            const optimisticStatus = optimisticStatusByOrderRef.current.get(
+              order.databaseId,
+            );
+            if (!optimisticStatus) return order;
+
+            if (order.estado === optimisticStatus.estado) {
+              if (!optimisticStatus.pending) {
+                optimisticStatusByOrderRef.current.delete(order.databaseId);
+              }
+              return order;
+            }
+
+            if (
+              optimisticStatus.pending ||
+              loadVersion <= optimisticStatus.settledAfterVersion
+            ) {
+              return { ...order, estado: optimisticStatus.estado };
+            }
+
+            optimisticStatusByOrderRef.current.delete(order.databaseId);
+            return order;
+          })
           .filter(
             (order) =>
               order.estado && !despachandoIds.current.has(order.databaseId),
           ),
       );
     } catch (error) {
-      console.error("Error cargando órdenes de cocina:", error);
-      setOrdenes([]);
+      if (loadVersion === ordenesLoadVersionRef.current) {
+        console.error("Error cargando órdenes de cocina:", error);
+        setOrdenes([]);
+      }
     } finally {
-      setLoadingOrders(false);
+      if (loadVersion === ordenesLoadVersionRef.current) {
+        setLoadingOrders(false);
+      }
     }
   };
 
@@ -467,7 +595,13 @@ export default function KitchenPanel() {
 
   const moverEstado = async (id, nuevoEstado) => {
     const order = ordenes.find((item) => item.id === id);
-    if (!order || pendingActionByOrder[id]) return;
+    if (
+      !order ||
+      pendingActionByOrder[id] ||
+      optimisticStatusByOrderRef.current.get(order.databaseId)?.pending
+    ) {
+      return;
+    }
 
     const databaseStatusByKitchenStatus = {
       nuevos: "pending",
@@ -487,14 +621,56 @@ export default function KitchenPanel() {
       ...prev,
       [id]: direction,
     }));
+    optimisticStatusByOrderRef.current.set(order.databaseId, {
+      estado: nuevoEstado,
+      pending: true,
+    });
+    setOrdenes((current) =>
+      current.map((item) =>
+        item.databaseId === order.databaseId
+          ? { ...item, estado: nuevoEstado }
+          : item,
+      ),
+    );
 
-    const { error } = await supabase
-      .from("orders")
-      .update({ status: databaseStatus, updated_at: new Date().toISOString() })
-      .eq("id", order?.databaseId);
+    let updatedOrders = null;
+    let updateError = null;
+    try {
+      const { data, error } = await supabase
+        .from("orders")
+        .update({
+          status: databaseStatus,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", order.databaseId)
+        .select("id");
+      updatedOrders = data;
+      updateError = error;
+    } catch (error) {
+      updateError = error;
+    }
 
-    if (error) {
-      console.error("Error actualizando estado de cocina:", error);
+    if (
+      !updateError &&
+      !updatedOrders?.some(
+        (updatedOrder) => updatedOrder.id === order.databaseId,
+      )
+    ) {
+      updateError = new Error(
+        "No se confirmó la actualización del estado de la orden.",
+      );
+    }
+
+    if (updateError) {
+      console.error("Error actualizando estado de cocina:", updateError);
+      optimisticStatusByOrderRef.current.delete(order.databaseId);
+      setOrdenes((current) =>
+        current.map((item) =>
+          item.databaseId === order.databaseId
+            ? { ...item, estado: order.estado }
+            : item,
+        ),
+      );
       setPendingActionByOrder((prev) => {
         const siguiente = { ...prev };
         delete siguiente[id];
@@ -504,13 +680,221 @@ export default function KitchenPanel() {
       return;
     }
 
+    optimisticStatusByOrderRef.current.set(order.databaseId, {
+      estado: nuevoEstado,
+      pending: false,
+      settledAfterVersion: ordenesLoadVersionRef.current,
+    });
     setPendingActionByOrder((prev) => {
       const siguiente = { ...prev };
       delete siguiente[id];
       return siguiente;
     });
+  };
 
-    await cargarOrdenes();
+  const iniciarSeleccion = (columnId) => {
+    setSelectionColumn(columnId);
+    setSelectedOrderIds(new Set());
+    setSelectionError("");
+    setOpenColumnMenu(null);
+  };
+
+  const cancelarSeleccion = () => {
+    setSelectionColumn(null);
+    setSelectedOrderIds(new Set());
+    setSelectionError("");
+    setOpenColumnMenu(null);
+  };
+
+  const alternarSeleccionOrden = (databaseId) => {
+    setSelectedOrderIds((current) => {
+      const next = new Set(current);
+      if (next.has(databaseId)) {
+        next.delete(databaseId);
+      } else {
+        next.add(databaseId);
+      }
+      return next;
+    });
+    setSelectionError("");
+  };
+
+  const imprimirSeleccionadas = async () => {
+    if (!selectionColumn || selectedOrderIds.size === 0) {
+      setSelectionError("Selecciona al menos una orden para imprimir.");
+      return;
+    }
+
+    const selectedOrders = ordenes.filter(
+      (order) =>
+        order.estado === selectionColumn &&
+        selectedOrderIds.has(order.databaseId),
+    );
+    if (selectedOrders.length !== selectedOrderIds.size) {
+      setSelectionError(
+        "Algunas órdenes cambiaron. Revisa la selección e intenta de nuevo.",
+      );
+      await cargarOrdenes();
+      return;
+    }
+    if (selectedOrders.some((order) => pendingActionByOrder[order.id])) {
+      setSelectionError("Espera a que terminen las acciones pendientes.");
+      return;
+    }
+
+    try {
+      printKitchenComandas(
+        selectedOrders.map((order) => ({
+          orden: order,
+          labelData: deliveryLabels[order.tipoEntrega],
+        })),
+        businessLogoUrl,
+      );
+    } catch (error) {
+      console.error(
+        "Error preparando la impresión de órdenes seleccionadas:",
+        error,
+      );
+      setSelectionError("No se pudieron preparar las órdenes para imprimir.");
+      return;
+    }
+
+    setOpenColumnMenu(null);
+    setSelectionError("");
+  };
+
+  const moverSeleccionadasA = async (targetColumnId) => {
+    const databaseStatusByColumn = {
+      nuevos: "pending",
+      preparando: "preparing",
+      listo: "complete",
+    };
+    const targetStatus = databaseStatusByColumn[targetColumnId];
+    if (
+      !selectionColumn ||
+      !targetStatus ||
+      targetColumnId === selectionColumn ||
+      movingSelectedOrders
+    ) {
+      return;
+    }
+
+    const selectedOrders = ordenes.filter(
+      (order) =>
+        order.estado === selectionColumn &&
+        selectedOrderIds.has(order.databaseId),
+    );
+    if (selectedOrders.length !== selectedOrderIds.size) {
+      setSelectionError(
+        "Algunas órdenes cambiaron. Revisa la selección e intenta de nuevo.",
+      );
+      await cargarOrdenes();
+      return;
+    }
+    if (selectedOrders.some((order) => pendingActionByOrder[order.id])) {
+      setSelectionError("Espera a que terminen las acciones pendientes.");
+      return;
+    }
+    if (selectedOrders.length === 0) {
+      setSelectionError("Selecciona al menos una orden para mover.");
+      return;
+    }
+
+    setMovingSelectedOrders(true);
+    setSelectionError("");
+    const selectedIds = new Set(
+      selectedOrders.map((order) => order.databaseId),
+    );
+    selectedOrders.forEach((order) => {
+      optimisticStatusByOrderRef.current.set(order.databaseId, {
+        estado: targetColumnId,
+        pending: true,
+      });
+    });
+    setOrdenes((current) =>
+      current.map((order) =>
+        selectedIds.has(order.databaseId)
+          ? { ...order, estado: targetColumnId }
+          : order,
+      ),
+    );
+
+    try {
+      const { data, error } = await supabase
+        .from("orders")
+        .update({
+          status: targetStatus,
+          updated_at: new Date().toISOString(),
+        })
+        .in(
+          "id",
+          selectedOrders.map((order) => order.databaseId),
+        )
+        .select("id");
+
+      if (error) throw error;
+
+      const updatedIds = new Set((data || []).map((order) => order.id));
+      const failedOrders = selectedOrders.filter(
+        (order) => !updatedIds.has(order.databaseId),
+      );
+      selectedOrders.forEach((order) => {
+        if (updatedIds.has(order.databaseId)) {
+          optimisticStatusByOrderRef.current.set(order.databaseId, {
+            estado: targetColumnId,
+            pending: false,
+            settledAfterVersion: ordenesLoadVersionRef.current,
+          });
+        } else {
+          optimisticStatusByOrderRef.current.delete(order.databaseId);
+        }
+      });
+      if (failedOrders.length > 0) {
+        console.error(
+          "No se pudieron mover todas las órdenes seleccionadas:",
+          failedOrders.map((order) => order.databaseId),
+        );
+        const failedIds = new Set(
+          failedOrders.map((order) => order.databaseId),
+        );
+        setOrdenes((current) =>
+          current.map((order) => {
+            const failedOrder = failedOrders.find(
+              (selectedOrder) => selectedOrder.databaseId === order.databaseId,
+            );
+            return failedIds.has(order.databaseId)
+              ? { ...order, estado: failedOrder.estado }
+              : order;
+          }),
+        );
+        setSelectedOrderIds(failedIds);
+        setSelectionError(
+          "No se pudieron mover todas las órdenes. Revisa las pendientes e intenta de nuevo.",
+        );
+        await cargarOrdenes();
+        return;
+      }
+
+      cancelarSeleccion();
+    } catch (error) {
+      console.error("Error moviendo órdenes seleccionadas:", error);
+      selectedOrders.forEach((order) => {
+        optimisticStatusByOrderRef.current.delete(order.databaseId);
+      });
+      setOrdenes((current) =>
+        current.map((order) => {
+          const previousOrder = selectedOrders.find(
+            (selectedOrder) => selectedOrder.databaseId === order.databaseId,
+          );
+          return previousOrder
+            ? { ...order, estado: previousOrder.estado }
+            : order;
+        }),
+      );
+      setSelectionError("No se pudieron mover las órdenes. Intenta de nuevo.");
+    } finally {
+      setMovingSelectedOrders(false);
+    }
   };
 
   const despacharOrden = async (id) => {
@@ -624,56 +1008,89 @@ export default function KitchenPanel() {
   const cantidadPorEstado = (estado) =>
     ordenesFiltradasPorTipo.filter((orden) => orden.estado === estado).length;
 
+  const seleccionarTodasEnColumna = (columnId) => {
+    const columnOrderIds = ordenesFiltradasPorTipo
+      .filter((order) => order.estado === columnId)
+      .map((order) => order.databaseId);
+    const allSelected =
+      columnOrderIds.length > 0 &&
+      columnOrderIds.every((id) => selectedOrderIds.has(id));
+
+    setSelectedOrderIds(allSelected ? new Set() : new Set(columnOrderIds));
+    setSelectionError("");
+  };
+
+  const todasEnColumnaSeleccionadas = (columnId) => {
+    const columnOrderIds = ordenesFiltradasPorTipo
+      .filter((order) => order.estado === columnId)
+      .map((order) => order.databaseId);
+    return (
+      columnOrderIds.length > 0 &&
+      columnOrderIds.every((id) => selectedOrderIds.has(id))
+    );
+  };
+
   return (
     <div className="h-screen bg-background text-slate-100 flex flex-col overflow-hidden font-sans">
       <header className="p-3 md:p-4 bg-background relative z-10">
-        <div className="max-w-[1800px] mx-auto flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-4 ">
-          {/* Branding Compacto & KPIs Tácticos */}
-          <div className="flex flex-col lg:flex-row lg:items-center gap-4 lg:gap-8 flex-1">
-            <div className="flex w-full items-center justify-between gap-3">
-              <h1 className="text-2xl font-black tracking-tighter">Cocina</h1>
-              <button
-                type="button"
-                onClick={() => setSoundModalOpen(true)}
-                title="Configurar sonido"
-                aria-label="Configurar sonido"
-                className={`flex items-center justify-center gap-1.5 p-2.5 md:px-3 md:py-2 rounded-xl border font-black text-[10px] uppercase tracking-wide transition-all whitespace-nowrap ${
-                  soundEnabled
-                    ? "border-none text-success  hover:bg-success/10"
-                    : "border-none text-white/40 hover:text-white hover:bg-white/30 "
-                }`}
-              >
-                <Volume2 size={17} />
-                <span className="hidden md:inline">Sonido</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Filtros de Métodos de Entrega */}
-          <div className="flex items-center justify-center gap-1.5 w-full md:w-auto overflow-x-auto no-scrollbar py-1 md:py-0">
+        <div className="max-w-[1800px] mx-auto flex items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-center justify-start gap-1 overflow-x-auto no-scrollbar py-0.5">
             {Object.entries(deliveryLabels)
               .filter(([key]) => enabledDeliveryMethods.includes(key))
               .map(([key, data]) => {
-              const c = colorMap[data.color];
-              const active = filtros[key];
-              return (
-                <button
-                  key={key}
-                  onClick={() => toggleFiltro(key)}
-                  className={`flex items-center justify-center gap-0 md:gap-1.5 p-2.5 md:px-4 md:py-2.5 rounded-[25px] border font-black text-[10px] uppercase tracking-wide transition-all duration-200 whitespace-nowrap ${
-                    active
-                      ? `${c.bg} ${c.border} ${c.text}`
-                      : "bg-white/[0.02] border-white/[0.06] text-white/20"
-                  }`}
-                >
-                  <span className="material-symbols-outlined text-lg md:text-xl leading-none">
-                    {data.icon}
-                  </span>
-                  <span className="hidden md:inline">{data.label}</span>
-                </button>
-              );
+                const c = colorMap[data.color];
+                const active = filtros[key];
+                return (
+                  <button
+                    key={key}
+                    onClick={() => toggleFiltro(key)}
+                    className={`flex shrink-0 items-center justify-center gap-0 md:gap-1 p-1.5 md:px-2.5 md:py-1.5 rounded-2xl border font-black text-[9px] uppercase tracking-wide transition-all duration-200 whitespace-nowrap ${
+                      active
+                        ? `${c.bg} ${c.border} ${c.text}`
+                        : "bg-white/[0.02] border-white/[0.06] text-white/20"
+                    }`}
+                  >
+                    <span className="material-symbols-outlined text-base md:text-lg leading-none">
+                      {data.icon}
+                    </span>
+                    <span className="hidden md:inline">{data.label}</span>
+                  </button>
+                );
               })}
           </div>
+          <button
+            type="button"
+            onClick={() => setSoundModalOpen(true)}
+            title="Configurar alertas de sonido"
+            aria-label={`Configurar sonido, actualmente ${soundEnabled ? "activado" : "desactivado"}`}
+            className={`group flex shrink-0 items-center gap-2 rounded-xl border px-1.5 py-1 md:px-2.5 md:py-1.5 transition-all duration-200 ${
+              soundEnabled
+                ? "border-emerald-400/25 bg-emerald-500/10 text-emerald-200 shadow-[0_0_18px_rgba(16,185,129,0.08)] hover:border-emerald-300/40 hover:bg-emerald-500/15"
+                : "border-white/10 bg-white/[0.03] text-slate-400 hover:border-white/20 hover:bg-white/[0.07] hover:text-white"
+            }`}
+          >
+            <span
+              className={`relative flex h-7 w-7 items-center justify-center rounded-lg ${
+                soundEnabled ? "bg-emerald-400/15" : "bg-white/[0.06]"
+              }`}
+            >
+              <Volume2 size={16} />
+              <span
+                aria-hidden="true"
+                className={`absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-background ${
+                  soundEnabled ? "bg-emerald-400" : "bg-slate-500"
+                }`}
+              />
+            </span>
+            <span className="hidden flex-col items-start gap-0.5 md:flex">
+              <span className="text-[9px] font-bold uppercase leading-3 tracking-[0.12em] text-white/40">
+                Alertas
+              </span>
+              <span className="text-[10px] font-black leading-3">
+                {soundEnabled ? "Activas" : "Silenciadas"}
+              </span>
+            </span>
+          </button>
         </div>
       </header>
 
@@ -770,93 +1187,245 @@ export default function KitchenPanel() {
         {loadingOrders && (
           <div className="absolute inset-0 z-10 bg-background">
             <SubLoading
-              label="Cargando cocina"
+              label="Cargando pedidos"
               fullHeight
               dotClassName="bg-violet-400"
             />
           </div>
         )}
-        <div
-          className={`flex h-full transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] md:grid md:grid-cols-3 md:gap-px md:bg-white/5 ${
-            activeTab === 0
-              ? "translate-x-0"
-              : activeTab === 1
-                ? "-translate-x-full md:translate-x-0"
-                : "-translate-x-[200%] md:translate-x-0"
-          }`}
-        >
-          {columnas.map((col, idx) => (
-            <section
-              key={col.id}
-              className={`flex flex-col bg-[#080808] ${col.bgBase} w-full min-w-full md:min-w-0 min-h-0 overflow-hidden`}
-            >
-              <div className="p-1 border-b border-white/5 relative">
-                <div
-                  className={`absolute bottom-0 left-0 h-1 w-full bg-gradient-to-r ${col.color}`}
-                ></div>
-                <div className="flex items-center gap-3">
-                  <div className="p-2 rounded-lg text-white/80">
-                    <col.icon size={18} />
-                  </div>
-                  <div>
-                    <h2 className="uppercase text-1xl font-black tabular-nums leading-none">
-                      {col.label} / {cantidadPorEstado(col.id)}
-                    </h2>
+        <LayoutGroup id="kitchen-order-columns">
+          <div
+            className={`flex h-full transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] md:grid md:grid-cols-3 md:gap-px md:bg-white/5 ${
+              activeTab === 0
+                ? "translate-x-0"
+                : activeTab === 1
+                  ? "-translate-x-full md:translate-x-0"
+                  : "-translate-x-[200%] md:translate-x-0"
+            }`}
+          >
+            {columnas.map((col, idx) => (
+              <section
+                key={col.id}
+                className={`flex flex-col bg-[#080808] ${col.bgBase} w-full min-w-full md:min-w-0 min-h-0 overflow-hidden`}
+              >
+                <div className="relative z-20 border-b border-white/5 px-2 py-1">
+                  <div
+                    className={`absolute bottom-0 left-0 h-0.5 w-full bg-gradient-to-r ${col.color}`}
+                  ></div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <div className="rounded-lg p-1 text-white/70">
+                        <col.icon size={16} />
+                      </div>
+                      <div className="flex min-w-0 items-baseline gap-1.5">
+                        <h2 className="truncate text-sm font-black uppercase leading-none">
+                          {col.label}
+                        </h2>
+                        <span className="text-xs font-bold tabular-nums text-white/45">
+                          / {cantidadPorEstado(col.id)}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="relative">
+                      <button
+                        type="button"
+                        aria-label={`Opciones de ${col.label}`}
+                        aria-haspopup="menu"
+                        aria-expanded={openColumnMenu === col.id}
+                        onClick={() =>
+                          setOpenColumnMenu((open) =>
+                            open === col.id ? null : col.id,
+                          )
+                        }
+                        className="rounded-lg p-1.5 text-white/45 transition-colors hover:bg-white/10 hover:text-white"
+                      >
+                        <MoreVertical size={16} />
+                      </button>
+                      {openColumnMenu === col.id && (
+                        <div
+                          role="menu"
+                          aria-label={`Acciones para ${col.label}`}
+                          className="absolute right-0 top-full z-30 mt-1 w-56 rounded-xl border border-white/10 bg-[#141414] p-1.5 shadow-2xl"
+                        >
+                          {!selectionColumn ? (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => iniciarSeleccion(col.id)}
+                              className="w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                            >
+                              Seleccionar órdenes
+                            </button>
+                          ) : selectionColumn === col.id ? (
+                            <>
+                              <p
+                                role="status"
+                                className="px-3 py-2 text-[11px] font-bold text-white/55"
+                              >
+                                {selectedOrderIds.size} seleccionadas
+                              </p>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={
+                                  cantidadPorEstado(col.id) === 0 ||
+                                  movingSelectedOrders
+                                }
+                                onClick={() =>
+                                  seleccionarTodasEnColumna(col.id)
+                                }
+                                className="w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-white/80 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                {todasEnColumnaSeleccionadas(col.id)
+                                  ? "Deseleccionar todas"
+                                  : "Seleccionar todas"}
+                              </button>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={
+                                  selectedOrderIds.size === 0 ||
+                                  movingSelectedOrders
+                                }
+                                onClick={imprimirSeleccionadas}
+                                className="w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-white/80 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                Imprimir seleccionadas
+                              </button>
+                              {columnas
+                                .filter((target) => target.id !== col.id)
+                                .map((target) => (
+                                  <button
+                                    key={target.id}
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={
+                                      selectedOrderIds.size === 0 ||
+                                      movingSelectedOrders
+                                    }
+                                    onClick={() =>
+                                      moverSeleccionadasA(target.id)
+                                    }
+                                    className="w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-white/80 transition-colors hover:bg-white/10 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    Mover a {target.label}
+                                  </button>
+                                ))}
+                              {movingSelectedOrders && (
+                                <p className="px-3 py-2 text-[11px] text-white/45">
+                                  Moviendo órdenes…
+                                </p>
+                              )}
+                              {selectionError && (
+                                <p
+                                  role="alert"
+                                  className="px-3 py-2 text-[11px] text-rose-300"
+                                >
+                                  {selectionError}
+                                </p>
+                              )}
+                              <button
+                                type="button"
+                                role="menuitem"
+                                disabled={movingSelectedOrders}
+                                onClick={cancelarSeleccion}
+                                className="mt-1 w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-red-400 transition-colors hover:bg-red-500/10 hover:text-red-300 disabled:cursor-not-allowed disabled:opacity-40"
+                              >
+                                Cancelar selección
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <p className="px-3 py-2 text-[11px] text-white/55">
+                                Selección activa en{" "}
+                                {columnas.find(
+                                  (source) => source.id === selectionColumn,
+                                )?.label || "otra columna"}
+                              </p>
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={cancelarSeleccion}
+                                className="w-full rounded-lg px-3 py-2 text-left text-xs font-bold text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+                              >
+                                Cancelar selección
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-32 md:pb-8 cocina-scrollbar">
-                <AnimatePresence initial={false} mode="sync">
-                  {ordenesFiltradasPorTipo
-                    .filter((o) => o.estado === col.id)
-                    .sort((a, b) => b.minutos - a.minutos)
-                    .map((o) => (
-                      <TicketCard
-                        key={o.id}
-                        orden={o}
-                        labelData={deliveryLabels[o.tipoEntrega]}
-                        businessLogoUrl={businessLogoUrl}
-                        colorData={
-                          colorMap[deliveryLabels[o.tipoEntrega]?.color]
-                        }
-                        pendingDirection={pendingActionByOrder[o.id] || null}
-                        onNext={() => {
-                          const nextState =
-                            col.id === "nuevos"
-                              ? "preparando"
-                              : col.id === "preparando"
-                                ? "listo"
-                                : null;
-                          if (nextState && !pendingActionByOrder[o.id]) {
-                            moverEstado(o.id, nextState);
-                          } else if (
-                            !nextState &&
-                            !pendingActionByOrder[o.id]
-                          ) {
-                            despacharOrden(o.id);
+                <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-32 md:pb-8 cocina-scrollbar">
+                  <AnimatePresence initial={false} mode="sync">
+                    {ordenesFiltradasPorTipo
+                      .filter((o) => o.estado === col.id)
+                      .sort((a, b) => b.minutos - a.minutos)
+                      .map((o) => (
+                        <TicketCard
+                          key={o.databaseId}
+                          orden={o}
+                          invoiceData={o.invoiceData}
+                          invoiceBusiness={invoiceBusiness}
+                          labelData={deliveryLabels[o.tipoEntrega]}
+                          businessLogoUrl={businessLogoUrl}
+                          colorData={
+                            colorMap[deliveryLabels[o.tipoEntrega]?.color]
                           }
-                        }}
-                        onPrev={() => {
-                          const prevState =
-                            col.id === "preparando" ? "nuevos" : "preparando";
-                          if (!pendingActionByOrder[o.id]) {
-                            moverEstado(o.id, prevState);
+                          pendingDirection={pendingActionByOrder[o.id] || null}
+                          selectionMode={selectionColumn === col.id}
+                          selected={selectedOrderIds.has(o.databaseId)}
+                          onToggleSelection={() =>
+                            alternarSeleccionOrden(o.databaseId)
                           }
-                        }}
-                        type={col.id}
-                      />
-                    ))}
-                  {cantidadPorEstado(col.id) === 0 && (
-                    <p className="pt-16 text-center text-xl font-semibold text-white/15 upercase tracking-wide">
-                      vacío
-                    </p>
-                  )}
-                </AnimatePresence>
-              </div>
-            </section>
-          ))}
-        </div>
+                          selectionDisabled={
+                            movingSelectedOrders ||
+                            Boolean(pendingActionByOrder[o.id])
+                          }
+                          actionsDisabled={
+                            Boolean(selectionColumn) ||
+                            movingSelectedOrders ||
+                            Boolean(pendingActionByOrder[o.id])
+                          }
+                          onNext={() => {
+                            const nextState =
+                              col.id === "nuevos"
+                                ? "preparando"
+                                : col.id === "preparando"
+                                  ? "listo"
+                                  : null;
+                            if (nextState && !pendingActionByOrder[o.id]) {
+                              moverEstado(o.id, nextState);
+                            } else if (
+                              !nextState &&
+                              !pendingActionByOrder[o.id]
+                            ) {
+                              despacharOrden(o.id);
+                            }
+                          }}
+                          onPrev={() => {
+                            const prevState =
+                              col.id === "preparando" ? "nuevos" : "preparando";
+                            if (!pendingActionByOrder[o.id]) {
+                              moverEstado(o.id, prevState);
+                            }
+                          }}
+                          type={col.id}
+                        />
+                      ))}
+                    {cantidadPorEstado(col.id) === 0 && (
+                      <p className="relative z-50 pointer-events-none pt-16 text-center text-xl font-semibold text-white/15 upercase tracking-wide">
+                        vacío
+                      </p>
+                    )}
+                  </AnimatePresence>
+                </div>
+              </section>
+            ))}
+          </div>
+        </LayoutGroup>
 
         {/* Tab bar flotante en móvil - Centrado en el área de contenido */}
         <div className="fixed left-20 right-0 bottom-0 z-20 md:hidden flex items-end justify-center p-4 pb-6 pointer-events-none">
@@ -894,304 +1463,412 @@ export default function KitchenPanel() {
 
 const TicketCard = ({
   orden,
+  invoiceData,
+  invoiceBusiness,
   labelData,
   businessLogoUrl,
   colorData,
+  selectionMode = false,
+  selected = false,
+  onToggleSelection,
+  selectionDisabled = false,
+  actionsDisabled = false,
   onNext,
   onPrev,
   type,
   pendingDirection = null,
 }) => {
+  const navigate = useNavigate();
+  const [orderMenuOpen, setOrderMenuOpen] = useState(false);
+  const orderMenuRef = useRef(null);
   const isForwardLoading = pendingDirection === "forward";
   const isBackwardLoading = pendingDirection === "backward";
   const handlePrint = () =>
     printKitchenComanda(orden, labelData, businessLogoUrl);
+  const handlePrintOrder = () => {
+    try {
+      printOrderInvoice(invoiceData, invoiceBusiness);
+      setOrderMenuOpen(false);
+    } catch (error) {
+      console.error("Error preparando la impresión de la orden:", error);
+      window.alert("No se pudo preparar la orden para imprimir.");
+    }
+  };
+
+  useEffect(() => {
+    if (!orderMenuOpen) return;
+
+    const closeOnOutsideClick = (event) => {
+      if (!orderMenuRef.current?.contains(event.target)) {
+        setOrderMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === "Escape") setOrderMenuOpen(false);
+    };
+
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [orderMenuOpen]);
+
+  const abrirEnOrdenes = () => {
+    setOrderMenuOpen(false);
+    navigate("/pos/ordenes", {
+      state: { openOrderId: orden.databaseId },
+    });
+  };
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
+      layout="position"
+      layoutId={`kitchen-order-${orden.databaseId}`}
       transition={{
-        opacity: { duration: 0.12 },
+        layout: { type: "spring", stiffness: 500, damping: 40 },
       }}
-      className={`bg-[#0F0F0F] rounded-2xl overflow-hidden shadow-2xl transition-all duration-300 border border-white/10`}
+      className={`relative pt-6 ${orderMenuOpen ? "z-40" : ""}`}
     >
-      <div className="p-4">
-        {/* Encabezado del Ticket */}
-        <div className="flex justify-between items-center gap-3 mb-3">
-          <div className="min-w-0 space-y-1">
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className={`inline-flex max-w-full text-[14px] font-black uppercase px-2 py-0.5 rounded-xl border ${
-                  colorData?.bg || "bg-white/5"
-                } ${colorData?.border || "border-white/10"} ${
-                  colorData?.text || "text-slate-500"
-                }`}
-              >
-                {labelData?.label || "Mesa"}
-                {orden.tipoEntrega === "table" && orden.mesa !== "-" && (
-                  <span className="ml-1"> {orden.mesa}</span>
-                )}
-              </span>
-              <p className="text-xs font-mono font-semibold text-white/50 truncate">
+      <span
+        className={`absolute left-4 top-0 z-10 inline-flex max-w-[65%] items-center truncate rounded-t-lg border border-b-0 px-3 py-1 text-[10px] font-bold uppercase tracking-wide ${
+          colorData?.bg || "bg-white/5"
+        } ${colorData?.border || "border-white/10"} ${
+          colorData?.text || "text-slate-500"
+        }`}
+      >
+        {labelData?.label || "Mesa"}
+        {orden.tipoEntrega === "table" && orden.mesa !== "-" && (
+          <span className="ml-1 shrink-0">{orden.mesa}</span>
+        )}
+      </span>
+      <div className="overflow-visible rounded-2xl border border-white/10 bg-[#0F0F0F] shadow-2xl transition-all duration-300">
+        <div className="p-4">
+          {/* Encabezado del Ticket */}
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="min-w-0 space-y-0.5">
+              <h3 className="truncate text-sm font-bold leading-tight text-white/90">
+                {orden.cliente}
+              </h3>
+              <p className="truncate text-[10px] font-mono font-medium text-white/45">
                 #{orden.id}
               </p>
             </div>
-            <h3 className="text-1xl font-black tracking-tight leading-tight truncate text-white pl-1">
-              {orden.cliente}
-            </h3>
-          </div>
 
-          <div className="flex items-center gap-2 self-center">
-            <button
-              type="button"
-              onClick={handlePrint}
-              aria-label="Imprimir comanda"
-              title="Imprimir comanda"
-              className="flex items-center justify-center p-2.5 bg-white/5 hover:bg-white/10 rounded-xl text-slate-500 hover:text-slate-300 transition-all border border-white/5"
-            >
-              <Printer size={14} />
-            </button>
-          </div>
-        </div>
-
-        {/* NOTAS GENERALES DE LA ORDEN (Si existen) */}
-        {orden.notasGenerales && (
-          <div className="mb-3 p-2 bg-amber-500/5 border border-amber-500/20 rounded-xl flex items-start gap-2">
-            <FileText
-              size={12}
-              className="text-amber-400 mt-0.5 flex-shrink-0"
-            />
-            <p className="text-[10px] text-amber-300/90 font-medium leading-normal">
-              <span className="font-bold uppercase text-[10px] tracking-wider text-amber-400 block mb-0.5">
-                {orden.notasGenerales}
-              </span>
-            </p>
-          </div>
-        )}
-
-        {/* Listado de Productos */}
-        <div className="space-y-2.5 mb-5 border-t border-b border-white/5 py-3">
-          {(() => {
-            const renderItem = (item, quantity, key, delivered = false) => {
-              const initialPrice = Number(item.initPrice ?? item.price ?? 0);
-
-              return (
-                <div
-                  key={key}
-                  className={`w-full text-left flex items-start gap-3 rounded-xl px-2.5 py-2 ${
-                    delivered
-                      ? "bg-white/[0.03] opacity-60"
-                      : "bg-sky-500/[0.08] border border-sky-400/20"
+            <div className="flex shrink-0 items-center gap-1.5 self-center">
+              <button
+                type="button"
+                onClick={handlePrint}
+                aria-label="Imprimir comanda"
+                title="Imprimir comanda"
+                className="flex items-center justify-center rounded-lg  p-2 text-slate-500 transition-colors hover:bg-white/10 hover:text-slate-300"
+              >
+                <Printer size={12} />
+              </button>
+              <div ref={orderMenuRef} className="relative z-10">
+                <button
+                  type="button"
+                  aria-label={`Más opciones para la orden ${orden.id}`}
+                  aria-haspopup="menu"
+                  aria-expanded={orderMenuOpen}
+                  onClick={() => setOrderMenuOpen((open) => !open)}
+                  className="flex items-center justify-center rounded-lg p-2 text-slate-500 transition-colors hover:bg-white/10 hover:text-slate-300"
+                >
+                  <MoreVertical size={14} />
+                </button>
+                {orderMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label={`Acciones para la orden ${orden.id}`}
+                    className="absolute right-0 top-full z-50 mt-1 w-48 rounded-xl border border-white/10 bg-[#141414] p-1.5 shadow-2xl"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={abrirEnOrdenes}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                    >
+                      <ExternalLink size={14} />
+                      Ver en Órdenes
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={handlePrintOrder}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                    >
+                      <Printer size={14} />
+                      Imprimir orden
+                    </button>
+                  </div>
+                )}
+              </div>
+              {selectionMode && (
+                <label
+                  className={`flex h-8 w-8 items-center justify-center ${
+                    selectionDisabled
+                      ? "cursor-not-allowed opacity-50"
+                      : "cursor-pointer"
                   }`}
                 >
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="flex flex-col items-center leading-none">
-                          <span
-                            className={`text-3xl font-black font-mono ${
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={onToggleSelection}
+                    disabled={selectionDisabled}
+                    aria-label={`Seleccionar orden ${orden.id}`}
+                    className="h-4 w-4 cursor-pointer accent-sky-500 disabled:cursor-not-allowed"
+                  />
+                </label>
+              )}
+            </div>
+          </div>
+
+          {/* NOTAS GENERALES DE LA ORDEN (Si existen) */}
+          {orden.notasGenerales && (
+            <div className="mb-3 p-2 bg-amber-500/5 border border-amber-500/20 rounded-xl flex items-start gap-2">
+              <FileText
+                size={12}
+                className="text-amber-400 mt-0.5 flex-shrink-0"
+              />
+              <p className="text-[10px] text-amber-300/90 font-medium leading-normal">
+                <span className="font-bold uppercase text-[10px] tracking-wider text-amber-400 block mb-0.5">
+                  {orden.notasGenerales}
+                </span>
+              </p>
+            </div>
+          )}
+
+          {/* Listado de Productos */}
+          <div className="space-y-2.5 mb-5 border-t border-b border-white/5 py-3">
+            {(() => {
+              const renderItem = (item, quantity, key, delivered = false) => {
+                const initialPrice = Number(item.initPrice ?? item.price ?? 0);
+
+                return (
+                  <div
+                    key={key}
+                    className={`w-full text-left flex items-start gap-3 rounded-xl px-2.5 py-2 ${
+                      delivered
+                        ? "bg-white/[0.03] opacity-60"
+                        : "bg-sky-500/[0.08] border border-sky-400/20"
+                    }`}
+                  >
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="flex flex-col items-center leading-none">
+                            <span
+                              className={`text-3xl font-black font-mono ${
+                                delivered
+                                  ? "text-white/55 line-through"
+                                  : "text-white"
+                              }`}
+                            >
+                              {quantity}
+                            </span>
+                            <span
+                              className={`mt-0.5 text-[9px] font-bold uppercase tracking-wide ${
+                                delivered ? "text-white/40" : "text-slate-400"
+                              }`}
+                            >
+                              {item.unit || "UNIDAD"}
+                            </span>
+                          </span>
+                          <p
+                            className={`text-sm font-bold uppercase truncate ${
                               delivered
-                                ? "text-white/55 line-through"
+                                ? "text-white/55 line-through decoration-white/80 decoration-2"
                                 : "text-white"
                             }`}
                           >
-                            {quantity}
-                          </span>
+                            {item.name}
+                          </p>
+                        </div>
+
+                        {initialPrice !== undefined && (
                           <span
-                            className={`mt-0.5 text-[9px] font-bold uppercase tracking-wide ${
-                              delivered ? "text-white/40" : "text-slate-400"
+                            className={`text-base font-black font-mono tracking-tight px-1.5 py-0.5 flex-shrink-0 ${
+                              delivered
+                                ? "text-white/45 line-through"
+                                : "text-sky-200"
                             }`}
                           >
-                            {item.unit || "UNIDAD"}
+                            {new Intl.NumberFormat("es-CO", {
+                              maximumFractionDigits: 0,
+                            }).format(initialPrice)}
                           </span>
-                        </span>
-                        <p
-                          className={`text-sm font-bold uppercase truncate ${
-                            delivered
-                              ? "text-white/55 line-through decoration-white/80 decoration-2"
-                              : "text-white"
-                          }`}
-                        >
-                          {item.name}
-                        </p>
+                        )}
                       </div>
 
-                      {initialPrice !== undefined && (
-                        <span
-                          className={`text-base font-black font-mono tracking-tight px-1.5 py-0.5 flex-shrink-0 ${
+                      {item.opciones?.length > 0 && (
+                        <div className="mt-0.5 pl-5 space-y-px">
+                          {groupKitchenOptions(item.opciones).map(
+                            (optionGroup, optionIndex) => (
+                              <p
+                                key={`${key}-opcion-${optionIndex}`}
+                                className={`text-[14px] leading-5 font-mono ${
+                                  delivered
+                                    ? "text-sky-300/45 line-through"
+                                    : "text-sky-300/90"
+                                }`}
+                              >
+                                <span aria-hidden="true">• </span>
+                                {optionGroup.groupName && (
+                                  <strong>{optionGroup.groupName}: </strong>
+                                )}
+                                {optionGroup.options.map(
+                                  (option, optionValueIndex) => {
+                                    const extraPrice =
+                                      getKitchenOptionExtraPrice(option);
+                                    return (
+                                      <React.Fragment
+                                        key={`${key}-opcion-${optionIndex}-${optionValueIndex}`}
+                                      >
+                                        {optionValueIndex > 0 && " / "}
+                                        <span>
+                                          {getKitchenOptionLabel(option)}
+                                        </span>
+                                        {extraPrice > 0 && (
+                                          <span>
+                                            {" "}
+                                            (+$
+                                            {new Intl.NumberFormat("es-CO", {
+                                              maximumFractionDigits: 0,
+                                            }).format(extraPrice)}
+                                            )
+                                          </span>
+                                        )}
+                                      </React.Fragment>
+                                    );
+                                  },
+                                )}
+                              </p>
+                            ),
+                          )}
+                        </div>
+                      )}
+
+                      {item.nota && (
+                        <p
+                          className={`text-[16px] font-mono mt-0.5 pl-5 ${
                             delivered
-                              ? "text-white/45 line-through"
-                              : "text-sky-200"
+                              ? "text-yellow-300/45 line-through"
+                              : "text-yellow-300/90"
                           }`}
                         >
-                          {new Intl.NumberFormat("es-CO", {
-                            maximumFractionDigits: 0,
-                          }).format(initialPrice)}
-                        </span>
+                          *{item.nota}*
+                        </p>
                       )}
                     </div>
+                  </div>
+                );
+              };
 
-                    {item.opciones?.length > 0 && (
-                      <div className="mt-0.5 pl-5 space-y-px">
-                        {groupKitchenOptions(item.opciones).map(
-                          (optionGroup, optionIndex) => (
-                            <p
-                              key={`${key}-opcion-${optionIndex}`}
-                              className={`text-[14px] leading-5 font-mono ${
-                                delivered
-                                  ? "text-sky-300/45 line-through"
-                                  : "text-sky-300/90"
-                              }`}
-                            >
-                              <span aria-hidden="true">• </span>
-                              {optionGroup.groupName && (
-                                <strong>{optionGroup.groupName}: </strong>
-                              )}
-                              {optionGroup.options.map((option, optionValueIndex) => {
-                                const extraPrice = getKitchenOptionExtraPrice(option);
-                                return (
-                                  <React.Fragment
-                                    key={`${key}-opcion-${optionIndex}-${optionValueIndex}`}
-                                  >
-                                    {optionValueIndex > 0 && " / "}
-                                    <span>{getKitchenOptionLabel(option)}</span>
-                                    {extraPrice > 0 && (
-                                      <span>
-                                        {" "}(+$
-                                        {new Intl.NumberFormat("es-CO", {
-                                          maximumFractionDigits: 0,
-                                        }).format(extraPrice)})
-                                      </span>
-                                    )}
-                                  </React.Fragment>
-                                );
-                              })}
-                            </p>
+              const batches = Object.values(
+                orden.items.reduce((groups, item) => {
+                  const key = item.batchId || "legacy";
+                  if (!groups[key]) {
+                    groups[key] = {
+                      sequence: item.batchSequence || Number.MAX_SAFE_INTEGER,
+                      items: [],
+                    };
+                  }
+                  groups[key].items.push(item);
+                  return groups;
+                }, {}),
+              ).sort((a, b) => b.sequence - a.sequence);
+
+              return (
+                <>
+                  {batches.map((batch, batchIndex) => {
+                    const deliveredItems = batch.items.filter(
+                      (item) => item.delivered,
+                    );
+                    const pendingItems = batch.items.filter(
+                      (item) => !item.delivered,
+                    );
+                    return (
+                      <div
+                        key={`batch-${batchIndex}`}
+                        className={`space-y-2 ${batchIndex > 0 ? "border-t border-sky-400/25 pt-3 mt-4" : ""}`}
+                      >
+                        {pendingItems.map((item, index) =>
+                          renderItem(
+                            item,
+                            item.qty,
+                            `pending-${batchIndex}-${index}`,
+                          ),
+                        )}
+                        {deliveredItems.map((item, index) =>
+                          renderItem(
+                            item,
+                            item.qty,
+                            `delivered-${batchIndex}-${index}`,
+                            true,
                           ),
                         )}
                       </div>
-                    )}
-
-                    {item.nota && (
-                      <p
-                        className={`text-[16px] font-mono mt-0.5 pl-5 ${
-                          delivered
-                            ? "text-yellow-300/45 line-through"
-                            : "text-yellow-300/90"
-                        }`}
-                      >
-                        *{item.nota}*
-                      </p>
-                    )}
-                  </div>
-                </div>
+                    );
+                  })}
+                </>
               );
-            };
+            })()}
+          </div>
 
-            const batches = Object.values(
-              orden.items.reduce((groups, item) => {
-                const key = item.batchId || "legacy";
-                if (!groups[key]) {
-                  groups[key] = {
-                    sequence: item.batchSequence || Number.MAX_SAFE_INTEGER,
-                    items: [],
-                  };
-                }
-                groups[key].items.push(item);
-                return groups;
-              }, {}),
-            ).sort((a, b) => b.sequence - a.sequence);
-
-            return (
-              <>
-                {batches.map((batch, batchIndex) => {
-                  const deliveredItems = batch.items.filter(
-                    (item) => item.delivered,
-                  );
-                  const pendingItems = batch.items.filter(
-                    (item) => !item.delivered,
-                  );
-                  return (
-                    <div
-                      key={`batch-${batchIndex}`}
-                      className={`space-y-2 ${batchIndex > 0 ? "border-t border-sky-400/25 pt-3 mt-4" : ""}`}
-                    >
-                      {pendingItems.map((item, index) =>
-                        renderItem(
-                          item,
-                          item.qty,
-                          `pending-${batchIndex}-${index}`,
-                        ),
-                      )}
-                      {deliveredItems.map((item, index) =>
-                        renderItem(
-                          item,
-                          item.qty,
-                          `delivered-${batchIndex}-${index}`,
-                          true,
-                        ),
-                      )}
-                    </div>
-                  );
-                })}
-              </>
-            );
-          })()}
-        </div>
-
-        {/* Acciones de Flujo */}
-        <div className="flex gap-2">
-          {type !== "nuevos" && (
-            <button
-              onClick={onPrev}
-              disabled={isBackwardLoading}
-              className={`p-3 rounded-xl border transition-colors ${
-                isBackwardLoading
-                  ? "bg-white/[0.08] border-white/10 text-slate-500 cursor-not-allowed"
-                  : "bg-white/5 hover:bg-white/10 text-slate-500 border-white/5"
-              }`}
-            >
-              <span
-                className={`inline-flex ${
-                  isBackwardLoading
-                    ? "animate-[spin_0.8s_linear_infinite_reverse]"
-                    : ""
+          {/* Acciones de Flujo */}
+          <div className="flex gap-2">
+            {type !== "nuevos" && (
+              <button
+                onClick={onPrev}
+                disabled={isBackwardLoading || actionsDisabled}
+                className={`p-3 rounded-xl  transition-colors ${
+                  isBackwardLoading || actionsDisabled
+                    ? "text-slate-500 cursor-not-allowed"
+                    : "hover:bg-white/10 text-slate-500 border-white/5"
                 }`}
               >
-                <RotateCcw size={16} />
-              </span>
-            </button>
-          )}
-          <button
-            onClick={onNext}
-            disabled={isForwardLoading}
-            className={`flex-1 py-3.5 rounded-xl font-black uppercase text-[10px] tracking-[0.1em] flex items-center justify-center gap-2 transition-all ${
-              isForwardLoading
-                ? "bg-white/[0.08] text-white/45 cursor-not-allowed"
-                : type === "nuevos"
-                  ? "bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-500/10"
-                  : type === "preparando"
-                    ? "bg-orange-600 hover:bg-orange-500"
-                    : "bg-emerald-600 hover:bg-emerald-500"
-            }`}
-          >
-            {isForwardLoading ? (
-              <span className="inline-flex h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white" />
-            ) : (
-              <>
-                <span>
-                  {type === "nuevos"
-                    ? "INICIAR"
-                    : type === "preparando"
-                      ? "LISTO"
-                      : "DESPACHAR"}
+                <span
+                  className={`inline-flex ${
+                    isBackwardLoading
+                      ? "animate-[spin_0.8s_linear_infinite_reverse]"
+                      : ""
+                  }`}
+                >
+                  <ArrowLeft size={16} />
                 </span>
-                <ChevronRight size={14} strokeWidth={3} />
-              </>
+              </button>
             )}
-          </button>
+            <button
+              onClick={onNext}
+              disabled={isForwardLoading || actionsDisabled}
+              className={`flex-1 py-3.5 rounded-xl font-black uppercase text-[10px] tracking-[0.1em] flex items-center justify-center gap-2 transition-all ${
+                isForwardLoading || actionsDisabled
+                  ? "bg-white/[0.08] text-white/45 cursor-not-allowed"
+                  : type === "nuevos"
+                    ? "bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-500/10"
+                    : type === "preparando"
+                      ? "bg-orange-600 hover:bg-orange-500"
+                      : "bg-emerald-600 hover:bg-emerald-500"
+              }`}
+            >
+              {isForwardLoading ? (
+                <span className="inline-flex h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white" />
+              ) : (
+                <>
+                  <span>
+                    {type === "nuevos"
+                      ? "INICIAR"
+                      : type === "preparando"
+                        ? "LISTO"
+                        : "DESPACHAR"}
+                  </span>
+                  <ChevronRight size={14} strokeWidth={3} />
+                </>
+              )}
+            </button>
+          </div>
         </div>
       </div>
     </motion.div>

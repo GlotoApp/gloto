@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import logoPng from "/logo.png";
 import {
   Plus,
-  ChefHat,
+  ConciergeBell,
   BookOpen,
   Package,
   BarChart3,
@@ -247,7 +247,7 @@ const Sidebar = ({
   const menuItems = [
     { name: "POS", path: "/pos", icon: Plus },
     { name: "Mesas", path: "/pos/mesas", icon: "table_bar" },
-    { name: "Cocina", path: "/pos/cocina", icon: ChefHat },
+    { name: "Pedidos", path: "/pos/cocina", icon: ConciergeBell },
     { name: "Órdenes", path: "/pos/ordenes", icon: ClipboardList },
     { name: "Reservas", path: "/pos/reservas", icon: CalendarDays },
     { name: "Catálogo", path: "/pos/productos", icon: BookOpen },
@@ -265,6 +265,7 @@ const Sidebar = ({
       ],
     },
     { name: "Caja", path: "/pos/caja", icon: Banknote },
+    { name: "Reparto", path: "/pos/domicilios", icon: Bike },
     { name: "Horarios", path: "/pos/horarios", icon: Clock3 },
     { name: "Estadísticas", path: "/pos/estadisticas", icon: BarChart3 },
     { name: "Utilidades", path: "/pos/utilidades", icon: PencilRuler },
@@ -1001,6 +1002,10 @@ const Sidebar = ({
               (item) =>
                 !["Mesas", "Reservas"].includes(item.name) || tablesEnabled,
             )
+            .filter(
+              (item) =>
+                item.name !== "Reparto" || visibleCourierSubMenu.length > 0,
+            )
             .map((item) => {
               if (item.name === "Caja") {
                 return (
@@ -1089,6 +1094,94 @@ const Sidebar = ({
                               </Link>
                             );
                           })}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (item.name === "Reparto") {
+                return (
+                  <div
+                    key={item.path}
+                    className="flex flex-col transition-all duration-300"
+                  >
+                    <button
+                      onClick={handleToggleClickCourier}
+                      className={`group relative flex items-center h-10 rounded-default transition-all duration-300 w-full ${
+                        isExpanded ? "px-3 gap-3" : "justify-center px-0 gap-0"
+                      } ${
+                        isCourierSectionActive
+                          ? "text-primary"
+                          : "text-on-surface-variant hover:text-on-surface hover:bg-surface-hover"
+                      }`}
+                    >
+                      <span
+                        className={`absolute left-0 w-1 h-6 rounded-r-full bg-primary-container transition-all duration-300 ${
+                          isCourierSectionActive
+                            ? "scale-y-100 opacity-100"
+                            : "scale-y-0 opacity-0 group-hover:scale-y-100 group-hover:opacity-50 group-hover:bg-primary"
+                        }`}
+                      />
+                      <div
+                        className={`flex items-center justify-center flex-shrink-0 w-5 h-5 transition-transform duration-300 ${
+                          !isExpanded && "group-hover:scale-110"
+                        } ${
+                          isCourierSectionActive
+                            ? "text-primary-container"
+                            : "group-hover:text-on-surface"
+                        }`}
+                      >
+                        <Bike
+                          size={20}
+                          strokeWidth={isCourierSectionActive ? 2.5 : 2}
+                        />
+                      </div>
+                      <span
+                        className={`font-label-caps text-xs font-bold uppercase tracking-tight truncate text-left transition-all duration-300 ${
+                          isCourierSectionActive ? "text-primary-container" : ""
+                        } ${
+                          isExpanded
+                            ? "flex-1 opacity-100 translate-x-0"
+                            : "flex-none opacity-0 -translate-x-4 pointer-events-none w-0"
+                        }`}
+                      >
+                        Reparto
+                      </span>
+                      {isExpanded && (
+                        <ChevronDown
+                          size={14}
+                          className={`text-primary/50 transition-transform ${
+                            courierOpen ? "rotate-180" : ""
+                          }`}
+                        />
+                      )}
+                      {!isExpanded && (
+                        <div className="fixed left-20 ml-2 px-3 py-1 bg-primary-container text-on-primary text-[10px] font-label-caps font-black uppercase tracking-widest rounded opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity whitespace-nowrap z-[100] shadow-lg shadow-background">
+                          Reparto
+                        </div>
+                      )}
+                    </button>
+
+                    {courierOpen && isExpanded && (
+                      <div className="mt-1 ml-5 flex flex-col border-l border-white/30 space-y-0.5 pl-2 animate-in slide-in-from-top-2 duration-300">
+                        {visibleCourierSubMenu.map((sub) => {
+                          const isSubActive = location.pathname === sub.path;
+                          return (
+                            <Link
+                              key={sub.path}
+                              to={sub.path}
+                              onClick={handleItemClick}
+                              className={`rounded-default px-2 py-1.5 font-label-caps text-[11px] font-bold uppercase tracking-tight ${
+                                isSubActive
+                                  ? "bg-primary-container/10 text-primary"
+                                  : "text-on-surface-variant hover:text-on-surface hover:bg-surface-hover"
+                              }`}
+                            >
+                              {sub.name}
+                            </Link>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
@@ -1398,7 +1491,7 @@ const Sidebar = ({
                     ) : (
                       <Icon size={20} strokeWidth={isActive ? 2.5 : 2} />
                     )}
-                    {item.name === "Cocina" && hasNewKitchenOrders && (
+                    {item.path === "/pos/cocina" && hasNewKitchenOrders && (
                       <span
                         className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full bg-red-500"
                         aria-hidden="true"
@@ -1508,89 +1601,6 @@ const Sidebar = ({
                               : "scale-y-0 opacity-0 group-hover:scale-y-100 group-hover:opacity-50"
                           }`}
                         />
-                        {sub.name}
-                      </Link>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {visibleCourierSubMenu.length > 0 && (
-            <div className="flex flex-col transition-all duration-300">
-              <button
-                onClick={handleToggleClickCourier}
-                className={`group relative flex items-center h-10 rounded-default transition-all duration-300 w-full ${
-                  isExpanded ? "px-3 gap-3" : "justify-center px-0 gap-0"
-                } ${
-                  isCourierSectionActive
-                    ? "text-primary"
-                    : "text-on-surface-variant hover:text-on-surface hover:bg-surface-hover"
-                }`}
-              >
-                <span
-                  className={`absolute left-0 w-1 h-6 rounded-r-full bg-primary-container transition-all duration-300 ${
-                    isCourierSectionActive
-                      ? "scale-y-100 opacity-100"
-                      : "scale-y-0 opacity-0 group-hover:scale-y-100 group-hover:opacity-50 group-hover:bg-primary"
-                  }`}
-                />
-                <div
-                  className={`flex items-center justify-center flex-shrink-0 w-5 h-5 transition-transform duration-300 ${
-                    !isExpanded && "group-hover:scale-110"
-                  } ${
-                    isCourierSectionActive
-                      ? "text-primary-container"
-                      : "group-hover:text-on-surface"
-                  }`}
-                >
-                  <Bike
-                    size={20}
-                    strokeWidth={isCourierSectionActive ? 2.5 : 2}
-                  />
-                </div>
-                <span
-                  className={`font-label-caps text-xs font-bold uppercase tracking-tight truncate text-left transition-all duration-300 ${
-                    isCourierSectionActive ? "text-primary-container" : ""
-                  } ${
-                    isExpanded
-                      ? "flex-1 opacity-100 translate-x-0"
-                      : "flex-none opacity-0 -translate-x-4 pointer-events-none w-0"
-                  }`}
-                >
-                  Reparto
-                </span>
-                {isExpanded && (
-                  <ChevronDown
-                    size={14}
-                    className={`text-primary/50 transition-transform ${
-                      courierOpen ? "rotate-180" : ""
-                    }`}
-                  />
-                )}
-                {!isExpanded && (
-                  <div className="fixed left-20 ml-2 px-3 py-1 bg-primary-container text-on-primary text-[10px] font-label-caps font-black uppercase tracking-widest rounded opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity whitespace-nowrap z-[100] shadow-lg shadow-background">
-                    Reparto
-                  </div>
-                )}
-              </button>
-
-              {courierOpen && isExpanded && (
-                <div className="mt-1 ml-5 flex flex-col border-l border-white/30 space-y-0.5 pl-2 animate-in slide-in-from-top-2 duration-300">
-                  {visibleCourierSubMenu.map((sub) => {
-                    const isSubActive = location.pathname === sub.path;
-                    return (
-                      <Link
-                        key={sub.path}
-                        to={sub.path}
-                        onClick={handleItemClick}
-                        className={`rounded-default px-2 py-1.5 font-label-caps text-[11px] font-bold uppercase tracking-tight ${
-                          isSubActive
-                            ? "bg-primary-container/10 text-primary"
-                            : "text-on-surface-variant hover:text-on-surface hover:bg-surface-hover"
-                        }`}
-                      >
                         {sub.name}
                       </Link>
                     );
