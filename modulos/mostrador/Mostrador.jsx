@@ -224,7 +224,7 @@ const Mostrador = () => {
           await Promise.all([
             supabase
               .from("categories_shop")
-              .select("id,name,order_index")
+              .select("id,name,order_index,is_visible_in_shop")
               .eq("business_id", businessData.id)
               .order("order_index", { ascending: true }),
             supabase
@@ -256,6 +256,11 @@ const Mostrador = () => {
             { name: category.name, order: index },
           ]),
         );
+        const hiddenShopCategoryIds = new Set(
+          (categoriesResult.data || [])
+            .filter((category) => category.is_visible_in_shop === false)
+            .map((category) => category.id),
+        );
         const availability = new Map(
           (availabilityResult.data || []).map((row) => [
             row.product_id,
@@ -265,6 +270,9 @@ const Mostrador = () => {
         const inventoryEnabled = Boolean(inventoryResult.data);
 
         const menuProducts = (productsResult.data || [])
+          .filter(
+            (product) => !hiddenShopCategoryIds.has(product.category_id),
+          )
           .map((product) => {
             const category = categoryOrder.get(product.category_id);
             const inStock =

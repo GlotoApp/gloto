@@ -60,6 +60,8 @@ const CategoriasAdmin = ({
         .map((cat, index) => ({
           ...cat,
           name: cat.name,
+          is_visible_in_shop: cat.is_visible_in_shop !== false,
+          is_visible_in_pos: cat.is_visible_in_pos !== false,
           color:
             index % 8 === 0
               ? "violet"
@@ -87,12 +89,16 @@ const CategoriasAdmin = ({
   const [draggedCategoryId, setDraggedCategoryId] = useState(null);
   const [dropTargetCategoryId, setDropTargetCategoryId] = useState(null);
   const [savingOrder, setSavingOrder] = useState(false);
+  const [savingVisibilityCategoryId, setSavingVisibilityCategoryId] =
+    useState(null);
   const categoryDragRef = useRef(null);
 
   const [formData, setFormData] = useState({
     name: "",
     color: "violet",
     printer_id: null,
+    is_visible_in_shop: true,
+    is_visible_in_pos: true,
   });
 
   const [printers, setPrinters] = useState([]);
@@ -166,7 +172,13 @@ const CategoriasAdmin = ({
 
   const handleNewCategory = () => {
     setEditingIndex(null);
-    setFormData({ name: "", color: "violet", printer_id: null });
+    setFormData({
+      name: "",
+      color: "violet",
+      printer_id: null,
+      is_visible_in_shop: true,
+      is_visible_in_pos: true,
+    });
     setIsModalOpen(true);
   };
 
@@ -196,6 +208,8 @@ const CategoriasAdmin = ({
         business_id: businessId,
         name: categoryName,
         color: formData.color,
+        is_visible_in_shop: formData.is_visible_in_shop !== false,
+        is_visible_in_pos: formData.is_visible_in_pos !== false,
         order_index:
           Math.max(
             -1,
@@ -210,6 +224,23 @@ const CategoriasAdmin = ({
     if (saved === false) return;
     setCategoriesList(updated);
     setIsModalOpen(false);
+  };
+
+  const handleToggleCategoryVisibility = async (categoryId, field) => {
+    if (savingVisibilityCategoryId !== null) return;
+
+    const updated = categoriesList.map((category) =>
+      category.id === categoryId
+        ? { ...category, [field]: category[field] === false }
+        : category,
+    );
+    setSavingVisibilityCategoryId(categoryId);
+    try {
+      const saved = await onUpdateCategories(updated);
+      if (saved !== false) setCategoriesList(updated);
+    } finally {
+      setSavingVisibilityCategoryId(null);
+    }
   };
 
   const handleCategoryDragStart = (event, categoryId) => {
@@ -668,7 +699,56 @@ const CategoriasAdmin = ({
                         </div>
                       </div>
 
-                      <div className="flex w-full shrink-0 items-center justify-end gap-2 sm:w-auto">
+                      <div className="flex w-full shrink-0 flex-wrap items-center justify-end gap-2 sm:w-auto">
+                        <div className="flex items-center gap-1.5">
+                          {[
+                            {
+                              field: "is_visible_in_shop",
+                              label: "Shop",
+                            },
+                            {
+                              field: "is_visible_in_pos",
+                              label: "POS",
+                            },
+                          ].map(({ field, label }) => {
+                            const isVisible = category[field] !== false;
+                            return (
+                              <button
+                                key={field}
+                                type="button"
+                                role="switch"
+                                aria-checked={isVisible}
+                                aria-label={`${label}: ${
+                                  isVisible ? "visible" : "oculta"
+                                } para esta categoría`}
+                                title={`${isVisible ? "Ocultar" : "Mostrar"} en ${label}`}
+                                disabled={savingVisibilityCategoryId !== null}
+                                onClick={() =>
+                                  void handleToggleCategoryVisibility(
+                                    category.id,
+                                    field,
+                                  )
+                                }
+                                className="inline-flex min-h-9 items-center gap-1.5 rounded-xl bg-neutral-950/60 px-2 text-[9px] font-bold uppercase tracking-wide text-neutral-300 transition-colors hover:bg-violet-500/10 hover:text-violet-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <span>{label}</span>
+                                <span
+                                  className={`relative h-4 w-7 rounded-full transition-colors ${
+                                    isVisible
+                                      ? "bg-emerald-500/80"
+                                      : "bg-neutral-700"
+                                  }`}
+                                >
+                                  <span
+                                    className={`absolute left-0.5 top-0.5 h-3 w-3 rounded-full bg-white transition-transform ${
+                                      isVisible ? "translate-x-3" : ""
+                                    }`}
+                                  />
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
                         <button
                           type="button"
                           onClick={() => toggleExpand(category.id)}

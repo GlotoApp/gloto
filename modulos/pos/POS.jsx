@@ -13,6 +13,8 @@ import {
   ChevronDown,
   ChevronUp,
   Plus,
+  LayoutGrid,
+  List,
 } from "lucide-react";
 import SplitPaymentModal from "./SplitPaymentModal";
 import { printOrderInvoice } from "./OrderInvoice";
@@ -21,6 +23,12 @@ import {
   shareOrderInvoicePdf,
 } from "./OrderInvoicePdf";
 import { supabase } from "../../src/lib/supabaseClient";
+import {
+  searchPosOrderCustomers,
+  isPosConsumerFinal,
+  normalizePosCustomerPhone,
+  normalizePosCustomerSearch,
+} from "../../src/lib/posOrderCustomers";
 import {
   buildProductOptionGroups,
   clearDependentProductOptionSelections,
@@ -139,6 +147,7 @@ const DELIVERY_PLACE_SEARCH_URL = "https://photon.komoot.io/api/";
 const DELIVERY_PLACE_REVERSE_URL = "https://photon.komoot.io/reverse";
 const DELIVERY_PLACE_MAX_DISTANCE_KM = 15;
 const PRODUCT_RENDER_BATCH_SIZE = 40;
+const POS_ORDER_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
 const getDeliveryPlaceLabel = (properties = {}) => {
   const streetAddress = [properties.street, properties.housenumber]
@@ -189,6 +198,7 @@ const TextField = ({
   onClear,
   size = "sm",
   hideLabel = false,
+  isSuggested = false,
 }) => (
   <div>
     <label
@@ -225,6 +235,10 @@ const TextField = ({
             : size === "compact"
               ? "p-1.5 text-base"
               : "p-2 text-xs"
+        } ${
+          isSuggested
+            ? "!border-amber-400/70 !bg-amber-400/10 focus:!border-amber-300"
+            : ""
         }`}
       />
       <span
@@ -865,6 +879,16 @@ const POS = () => {
   const navigate = useNavigate();
   const { setHasUnsavedPOSData } = useOutletContext();
   const [cart, setCart] = useState([]);
+  const [orderDrafts, setOrderDrafts] = useState([]);
+  const [isLoadingOrderDrafts, setIsLoadingOrderDrafts] = useState(false);
+  const [orderDraftsError, setOrderDraftsError] = useState("");
+  const [isSavingOrderDraft, setIsSavingOrderDraft] = useState(false);
+  const [isRestoringOrderDraft, setIsRestoringOrderDraft] = useState(false);
+  const [isCartActionsMenuOpen, setIsCartActionsMenuOpen] = useState(false);
+  const [isOrderDraftListOpen, setIsOrderDraftListOpen] = useState(false);
+  const [pendingDraftRestore, setPendingDraftRestore] = useState(null);
+  const [pendingDraftDeletion, setPendingDraftDeletion] = useState(null);
+  const [deletingDraftId, setDeletingDraftId] = useState(null);
   const [checkoutFooterCollapsed, setCheckoutFooterCollapsed] = useState(false);
   const [posColumnRatios, setPosColumnRatios] = useState([40, 30, 30]);
   const posLayoutRef = useRef(null);
@@ -874,6 +898,7 @@ const POS = () => {
   const [quantityDrafts, setQuantityDrafts] = useState({});
   const [selectedCategory, setSelectedCategory] = useState("all");
   const [searchTerm, setSearchTerm] = useState("");
+  const [productViewMode, setProductViewMode] = useState("grid");
   const [removingItems, setRemovingItems] = useState(new Set());
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
@@ -974,6 +999,39 @@ const POS = () => {
       }
     };
   }, []);
+
+  useEffect(() => {
+    if (!isCartActionsMenuOpen && !isOrderDraftListOpen) return undefined;
+
+    const closeMenus = (event) => {
+      if (event.type === "keydown") {
+        if (event.key === "Escape") {
+          setIsCartActionsMenuOpen(false);
+          setIsOrderDraftListOpen(false);
+        }
+        return;
+      }
+
+      if (
+        !(event.target instanceof Element) ||
+        !event.target.closest("[data-pos-cart-menu]")
+      ) {
+        setIsCartActionsMenuOpen(false);
+        setIsOrderDraftListOpen(false);
+      }
+    };
+
+    document.addEventListener("pointerdown", closeMenus);
+    document.addEventListener("keydown", closeMenus);
+    return () => {
+      document.removeEventListener("pointerdown", closeMenus);
+      document.removeEventListener("keydown", closeMenus);
+    };
+  }, [isCartActionsMenuOpen, isOrderDraftListOpen]);
+
+  useEffect(() => {
+    if (orderDrafts.length === 0) setIsOrderDraftListOpen(false);
+  }, [orderDrafts.length]);
   const cartScrollRefMobile = useRef(null);
   const optionQuantityInputRef = useRef(null);
   const optionNoteInputRef = useRef(null);
@@ -1021,25 +1079,38 @@ const POS = () => {
       setCategories([{ id: "all", name: "Todo" }]);
       setCategoryMap({});
       setIsLoadingCategories(false);
-      return { categories: [{ id: "all", name: "Todo" }], categoryMap: {} };
+      return {
+        categories: [{ id: "all", name: "Todo" }],
+        categoryMap: {},
+        hiddenPosCategoryIds: [],
+      };
     }
 
     try {
       const { data, error } = await supabase
         .from("categories_shop")
-        .select("id,name,order_index,created_at")
+        .select("id,name,order_index,created_at,is_visible_in_pos")
         .eq("business_id", businessId)
         .order("order_index", { ascending: true })
         .order("created_at", { ascending: true });
 
       if (error) {
         console.error("Error cargando categorías:", error);
-        return { categories: [{ id: "all", name: "Todo" }], categoryMap: {} };
+        return {
+          categories: [{ id: "all", name: "Todo" }],
+          categoryMap: {},
+          hiddenPosCategoryIds: [],
+        };
       }
 
+      const hiddenPosCategoryIds = (data || [])
+        .filter((item) => item.is_visible_in_pos === false)
+        .map((item) => item.id);
       const categoryOptions = [
         { id: "all", name: "Todo" },
-        ...(data || []).map((item) => ({ id: item.id, name: item.name })),
+        ...(data || [])
+          .filter((item) => item.is_visible_in_pos !== false)
+          .map((item) => ({ id: item.id, name: item.name })),
       ];
       const categoryMapResult = (data || []).reduce((acc, item) => {
         acc[item.id] = item.name;
@@ -1048,10 +1119,18 @@ const POS = () => {
 
       setCategories(categoryOptions);
       setCategoryMap(categoryMapResult);
-      return { categories: categoryOptions, categoryMap: categoryMapResult };
+      return {
+        categories: categoryOptions,
+        categoryMap: categoryMapResult,
+        hiddenPosCategoryIds,
+      };
     } catch (error) {
       console.error("Error cargando categorías:", error);
-      return { categories: [{ id: "all", name: "Todo" }], categoryMap: {} };
+      return {
+        categories: [{ id: "all", name: "Todo" }],
+        categoryMap: {},
+        hiddenPosCategoryIds: [],
+      };
     } finally {
       setIsLoadingCategories(false);
     }
@@ -1138,7 +1217,11 @@ const POS = () => {
     }
   };
 
-  const fetchProductsForBusiness = async (businessId, categoryMap = {}) => {
+  const fetchProductsForBusiness = async (
+    businessId,
+    categoryMap = {},
+    hiddenPosCategoryIds = [],
+  ) => {
     if (!businessId) {
       setProducts([]);
       setIsLoadingProducts(false);
@@ -1146,7 +1229,10 @@ const POS = () => {
       return;
     }
 
-    const cachedProducts = readProductCache(businessId);
+    const hiddenCategoryIds = new Set(hiddenPosCategoryIds);
+    const cachedProducts = readProductCache(businessId).filter(
+      (product) => !hiddenCategoryIds.has(product.category),
+    );
     setIsProductCatalogReady(false);
     if (cachedProducts.length > 0) {
       setProducts(cachedProducts);
@@ -1184,9 +1270,12 @@ const POS = () => {
         return;
       }
 
+      const visibleProducts = (data || []).filter(
+        (product) => !hiddenCategoryIds.has(product.category_id),
+      );
       let optionGroupsByProduct = {};
-      if ((data || []).length > 0) {
-        const productIds = data.map((item) => item.id);
+      if (visibleProducts.length > 0) {
+        const productIds = visibleProducts.map((item) => item.id);
         const fetchRelatedRows = async (table) => {
           const rows = [];
           for (let offset = 0; offset < productIds.length; offset += 100) {
@@ -1223,7 +1312,7 @@ const POS = () => {
         });
 
         optionGroupsByProduct = Object.fromEntries(
-          data.map((product) => [
+          visibleProducts.map((product) => [
             product.id,
             buildProductOptionGroups(
               groupsByProduct[product.id] || [],
@@ -1235,7 +1324,7 @@ const POS = () => {
         );
       }
 
-      const normalizedProducts = (data || []).map((item) => {
+      const normalizedProducts = visibleProducts.map((item) => {
         const groups = optionGroupsByProduct[item.id] || [];
         const productDescription = item.description || item.desc || "";
         return {
@@ -1344,13 +1433,133 @@ const POS = () => {
       setDeliverySettingsError("");
       setIsLoadingDeliverySettings(!cachedDeliverySettings);
       setBusinessId(profile.business_id);
-      const { categoryMap: fetchedCategoryMap } =
+      const {
+        categoryMap: fetchedCategoryMap,
+        hiddenPosCategoryIds,
+      } =
         await fetchCategoriesForBusiness(profile.business_id);
-      await fetchProductsForBusiness(profile.business_id, fetchedCategoryMap);
+      await fetchProductsForBusiness(
+        profile.business_id,
+        fetchedCategoryMap,
+        hiddenPosCategoryIds,
+      );
     };
 
     loadProfile();
   }, [user]);
+
+  useEffect(() => {
+    if (!businessId) {
+      setOrderDrafts([]);
+      setOrderDraftsError("");
+      setIsLoadingOrderDrafts(false);
+      return undefined;
+    }
+
+    let active = true;
+    let expiryTimer = null;
+    const loadOrderDrafts = async () => {
+      if (expiryTimer) {
+        window.clearTimeout(expiryTimer);
+        expiryTimer = null;
+      }
+      setIsLoadingOrderDrafts(true);
+      try {
+        const now = Date.now();
+        const cutoff = new Date(now - POS_ORDER_DRAFT_TTL_MS).toISOString();
+        const { error: cleanupError } = await supabase
+          .from("pos_order_drafts")
+          .delete()
+          .eq("business_id", businessId)
+          .lt("created_at", cutoff);
+
+        if (!active) return;
+        if (cleanupError) {
+          console.error(
+            "Error eliminando órdenes congeladas vencidas:",
+            cleanupError,
+          );
+          setOrderDrafts((drafts) =>
+            drafts.filter(
+              (draft) =>
+                Date.parse(draft.created_at) >= now - POS_ORDER_DRAFT_TTL_MS,
+            ),
+          );
+          setOrderDraftsError(
+            "No se pudieron eliminar las órdenes congeladas vencidas.",
+          );
+          return;
+        }
+
+        const { data, error } = await supabase
+          .from("pos_order_drafts")
+          .select("id, draft_data, created_at, updated_at")
+          .eq("business_id", businessId)
+          .gte("created_at", cutoff)
+          .order("updated_at", { ascending: false });
+
+        if (!active) return;
+        if (error) {
+          console.error("Error cargando órdenes congeladas:", error);
+          setOrderDrafts((drafts) =>
+            drafts.filter(
+              (draft) =>
+                Date.parse(draft.created_at) >= now - POS_ORDER_DRAFT_TTL_MS,
+            ),
+          );
+          setOrderDraftsError("No se pudieron cargar las órdenes congeladas.");
+          return;
+        }
+
+        setOrderDrafts(data || []);
+        setOrderDraftsError("");
+
+        const nextExpiry = (data || []).reduce((earliest, draft) => {
+          const expiresAt =
+            Date.parse(draft.created_at) + POS_ORDER_DRAFT_TTL_MS;
+          return Number.isFinite(expiresAt)
+            ? Math.min(earliest, expiresAt)
+            : earliest;
+        }, Infinity);
+        if (Number.isFinite(nextExpiry)) {
+          expiryTimer = window.setTimeout(
+            () => void loadOrderDrafts(),
+            Math.max(1000, nextExpiry - Date.now()),
+          );
+        }
+      } catch (error) {
+        if (!active) return;
+        console.error("Error cargando órdenes congeladas:", error);
+        setOrderDraftsError("No se pudieron cargar las órdenes congeladas.");
+      } finally {
+        if (active) setIsLoadingOrderDrafts(false);
+      }
+    };
+
+    void loadOrderDrafts();
+
+    const channel = supabase
+      .channel(`pos-order-drafts-${businessId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "pos_order_drafts",
+          filter: `business_id=eq.${businessId}`,
+        },
+        () => {
+          void loadOrderDrafts();
+        },
+      )
+      .subscribe();
+
+    return () => {
+      active = false;
+      if (expiryTimer) window.clearTimeout(expiryTimer);
+      supabase.removeChannel(channel);
+    };
+  }, [businessId]);
 
   useEffect(() => {
     if (!businessId) {
@@ -1797,7 +2006,100 @@ const POS = () => {
   const [isDeliveryMapFullscreen, setIsDeliveryMapFullscreen] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [customerNumber, setCustomerNumber] = useState("");
+  const [suggestedCustomerValues, setSuggestedCustomerValues] = useState(null);
+  const [customerSuggestionsOpen, setCustomerSuggestionsOpen] = useState(false);
+  const customerSuggestionDismissTimerRef = useRef(null);
+  const [orderCustomerSearchState, setOrderCustomerSearchState] = useState({
+    businessId: null,
+    query: "",
+    customers: [],
+    error: "",
+  });
+  const orderCustomerSearchQuery = customerName.trim();
+  const orderCustomerSearchKey =
+    normalizePosCustomerSearch(orderCustomerSearchQuery);
+  const shouldSearchOrderCustomers =
+    Boolean(businessId) &&
+    customerSuggestionsOpen &&
+    orderCustomerSearchKey.length >= 2 &&
+    !isPosConsumerFinal(orderCustomerSearchQuery);
+  const hasCurrentOrderCustomerSearch =
+    orderCustomerSearchState.businessId === businessId &&
+    orderCustomerSearchState.query === orderCustomerSearchKey;
+  const orderCustomerSuggestions = hasCurrentOrderCustomerSearch
+    ? orderCustomerSearchState.customers
+    : [];
+  const orderCustomerSearchError = hasCurrentOrderCustomerSearch
+    ? orderCustomerSearchState.error
+    : "";
+  const isSearchingOrderCustomers =
+    shouldSearchOrderCustomers && !hasCurrentOrderCustomerSearch;
   const [selectedTable, setSelectedTable] = useState("");
+  const customerSuggestions = useMemo(() => {
+    const query = normalizePosCustomerSearch(customerName.trim());
+    const phoneQuery = normalizePosCustomerPhone(customerName);
+    if (!query) return [];
+
+    return orderCustomerSuggestions
+      .filter((customer) => {
+        const name = normalizePosCustomerSearch(customer.customer_name);
+        const phone = normalizePosCustomerPhone(customer.customer_phone);
+        return (
+          !isPosConsumerFinal(customer.customer_name) &&
+          (name.includes(query) ||
+            (phoneQuery.length > 0 && phone.includes(phoneQuery)))
+        );
+      })
+      .slice(0, 4);
+  }, [customerName, orderCustomerSuggestions]);
+  useEffect(() => {
+    if (!shouldSearchOrderCustomers) {
+      return undefined;
+    }
+
+    let active = true;
+    const timeoutId = window.setTimeout(() => {
+      searchPosOrderCustomers(businessId, orderCustomerSearchQuery)
+        .then((customers) => {
+          if (!active) return;
+          setOrderCustomerSearchState({
+            businessId,
+            query: orderCustomerSearchKey,
+            customers,
+            error: "",
+          });
+        })
+        .catch((error) => {
+          if (!active) return;
+          console.error("Error buscando clientes en órdenes anteriores:", error);
+          setOrderCustomerSearchState({
+            businessId,
+            query: orderCustomerSearchKey,
+            customers: [],
+            error: "No se pudieron buscar coincidencias.",
+          });
+        });
+    }, 250);
+
+    return () => {
+      active = false;
+      window.clearTimeout(timeoutId);
+    };
+  }, [
+    businessId,
+    customerSuggestionsOpen,
+    orderCustomerSearchKey,
+    orderCustomerSearchQuery,
+    shouldSearchOrderCustomers,
+  ]);
+  useEffect(
+    () => () => {
+      if (customerSuggestionDismissTimerRef.current !== null) {
+        window.clearTimeout(customerSuggestionDismissTimerRef.current);
+      }
+    },
+    [],
+  );
   const selectedAreaTables = useMemo(
     () =>
       configuredTables.filter((table) => table.areaId === selectedTableAreaId),
@@ -2130,6 +2432,25 @@ const POS = () => {
           word.slice(1).toLocaleLowerCase("es-CO"),
       )
       .join(" ");
+  const isCustomerFieldSuggested = (field, value) =>
+    Boolean(value && suggestedCustomerValues?.[field] === value);
+  const clearCustomerSuggestionDismissTimer = () => {
+    if (customerSuggestionDismissTimerRef.current !== null) {
+      window.clearTimeout(customerSuggestionDismissTimerRef.current);
+      customerSuggestionDismissTimerRef.current = null;
+    }
+  };
+  const scheduleCustomerSuggestionDismiss = () => {
+    clearCustomerSuggestionDismissTimer();
+    customerSuggestionDismissTimerRef.current = window.setTimeout(() => {
+      customerSuggestionDismissTimerRef.current = null;
+      setCustomerSuggestionsOpen(false);
+    }, 8000);
+  };
+  const closeCustomerSuggestions = () => {
+    clearCustomerSuggestionDismissTimer();
+    setCustomerSuggestionsOpen(false);
+  };
 
   const normalizeDeliveryMethod = (value) => {
     const method = String(value ?? "")
@@ -2255,6 +2576,7 @@ const POS = () => {
 
   // Función para autorellenar campos de entrega
   const autoFillDeliveryFields = () => {
+    setSuggestedCustomerValues(null);
     setCustomerName("Consumidor Final");
     setCustomerNumber("2222222222");
   };
@@ -2463,7 +2785,7 @@ const POS = () => {
 
   const addToCart = (product, skipStockWarning = false) => {
     if (!isProductCatalogReady) {
-      addToast("Cargando opciones del producto...", "error");
+      addToast("Cargando...", "error");
       return;
     }
 
@@ -3058,6 +3380,49 @@ const POS = () => {
     setDeliveryRouteError("");
     setIsCalculatingDeliveryRoute(Boolean(destination));
   }, []);
+
+  const selectPosCustomer = (customer) => {
+    const shouldLoadOrderDetails = Boolean(customer.customer_phone);
+    const latitude =
+      !shouldLoadOrderDetails ||
+      customer.latitude == null ||
+      customer.latitude === ""
+        ? Number.NaN
+        : Number(customer.latitude);
+    const longitude =
+      !shouldLoadOrderDetails ||
+      customer.longitude == null ||
+      customer.longitude === ""
+        ? Number.NaN
+        : Number(customer.longitude);
+    const destination =
+      Number.isFinite(latitude) &&
+      latitude >= -90 &&
+      latitude <= 90 &&
+      Number.isFinite(longitude) &&
+      longitude >= -180 &&
+      longitude <= 180
+        ? { latitude, longitude }
+        : null;
+    const suggestedValues = {
+      customerName: formatCustomerName(customer.customer_name || ""),
+      customerNumber: customer.customer_phone || "",
+      address: shouldLoadOrderDetails ? customer.address || "" : "",
+      referencePoint: shouldLoadOrderDetails
+        ? customer.reference_point || ""
+        : "",
+      locationText: shouldLoadOrderDetails ? customer.location_text || "" : "",
+      coordinates: destination ? formatMapCoordinates(destination) : "",
+    };
+    setCustomerName(suggestedValues.customerName);
+    setCustomerNumber(suggestedValues.customerNumber);
+    setAddress(suggestedValues.address);
+    setReferencePoint(suggestedValues.referencePoint);
+    setLocationText(suggestedValues.locationText);
+    setSuggestedCustomerValues(suggestedValues);
+    closeCustomerSuggestions();
+    handleDeliveryDestinationChange(destination);
+  };
 
   const handleDeliveryChange = (method) => {
     if (deliveryMethod === method) {
@@ -4354,6 +4719,11 @@ const POS = () => {
     setDeliveryMethod("");
     setDeliveryFeeOverride(null);
     setIsDeliveryMapFullscreen(false);
+    setDeliveryCoordinatesInput("");
+    setDeliveryRouteDistanceMeters(null);
+    setIsCalculatingDeliveryRoute(false);
+    setDeliveryRouteError("");
+    skipReverseGeocodeRef.current = "";
     setPaymentMethod("");
     setMoneyPaid("");
     setAddress("");
@@ -4366,6 +4736,211 @@ const POS = () => {
     setOrderNotes("");
     setSplitPayments([{ method: "efectivo", amount: "" }]);
     setHighlightItem(null);
+  };
+
+  const freezeCurrentOrder = async () => {
+    if (!businessId || cart.length === 0 || isEditingTableOrder) return;
+
+    const draftData = {
+      version: 1,
+      cart: cart.map((item) => ({ ...item })),
+      deliveryMethod,
+      paymentMethod,
+      address,
+      deliveryCoordinatesInput,
+      deliveryDestination,
+      deliveryFeeOverride,
+      deliveryRouteDistanceMeters,
+      customerName,
+      customerNumber,
+      selectedTable,
+      referencePoint,
+      locationText,
+      moneyPaid,
+      orderNotes,
+      splitPayments: splitPayments.map((payment) => ({ ...payment })),
+      subtotal: itemsSubtotal,
+      total,
+    };
+
+    setIsSavingOrderDraft(true);
+    try {
+      const { data, error } = await supabase
+        .from("pos_order_drafts")
+        .insert({ business_id: businessId, draft_data: draftData })
+        .select("id, draft_data, created_at, updated_at")
+        .single();
+
+      if (error) {
+        console.error("Error congelando orden:", error);
+        addToast("No se pudo congelar la orden", "error");
+        return;
+      }
+
+      resetAllPOSState(false);
+      setOrderDrafts((drafts) => [
+        data,
+        ...drafts.filter((draft) => draft.id !== data.id),
+      ]);
+      addToast(
+        "Orden congelada; se eliminará automáticamente en 24 horas",
+        "success",
+      );
+    } catch (error) {
+      console.error("Error congelando orden:", error);
+      addToast("No se pudo congelar la orden", "error");
+    } finally {
+      setIsSavingOrderDraft(false);
+    }
+  };
+
+  const restoreOrderDraft = async (draft) => {
+    if (isRestoringOrderDraft) return;
+    const draftData = draft?.draft_data;
+    const restoredCart = Array.isArray(draftData?.cart)
+      ? draftData.cart
+          .filter((item) => item && typeof item === "object")
+          .map((item) => ({ ...item }))
+      : [];
+    if (restoredCart.length === 0) {
+      console.error("La orden congelada no tiene un carrito válido:", draft);
+      addToast("No se pudo abrir la orden congelada", "error");
+      setPendingDraftRestore(null);
+      return;
+    }
+
+    const candidateDestination = draftData.deliveryDestination;
+    const latitude = Number(candidateDestination?.latitude);
+    const longitude = Number(candidateDestination?.longitude);
+    const destination =
+      Number.isFinite(latitude) &&
+      latitude >= -90 &&
+      latitude <= 90 &&
+      Number.isFinite(longitude) &&
+      longitude >= -180 &&
+      longitude <= 180
+        ? { latitude, longitude }
+        : null;
+    const destinationKey = destination
+      ? `${destination.latitude.toFixed(6)},${destination.longitude.toFixed(6)}`
+      : "";
+    const routeDistance =
+      draftData.deliveryRouteDistanceMeters == null
+        ? null
+        : Number(draftData.deliveryRouteDistanceMeters);
+
+    setIsRestoringOrderDraft(true);
+    try {
+      setCart(restoredCart);
+      setQuantityDrafts({});
+      setRemovingItems(new Set());
+      setHighlightItem(null);
+      setDeliveryMethod(draftData.deliveryMethod || "");
+      setPaymentMethod(draftData.paymentMethod || "");
+      setAddress(draftData.address || "");
+      setDeliveryCoordinatesInput(
+        draftData.deliveryCoordinatesInput ||
+          (destination ? formatMapCoordinates(destination) : ""),
+      );
+      setDeliveryDestination(destination);
+      deliveryDestinationRef.current = destination;
+      skipReverseGeocodeRef.current = destinationKey;
+      setDeliveryFeeOverride(draftData.deliveryFeeOverride ?? null);
+      setDeliveryRouteDistanceMeters(
+        routeDistance !== null && Number.isFinite(routeDistance)
+          ? routeDistance
+          : null,
+      );
+      setIsCalculatingDeliveryRoute(false);
+      setDeliveryRouteError("");
+      setCustomerName(draftData.customerName || "");
+      setCustomerNumber(draftData.customerNumber || "");
+      setSelectedTable(draftData.selectedTable || "");
+      setReferencePoint(draftData.referencePoint || "");
+      setLocationText(draftData.locationText || "");
+      setMoneyPaid(draftData.moneyPaid || "");
+      setOrderNotes(draftData.orderNotes || "");
+      setSplitPayments(
+        Array.isArray(draftData.splitPayments)
+          ? draftData.splitPayments
+              .filter((payment) => payment && typeof payment === "object")
+              .map((payment) => ({ ...payment }))
+          : [{ method: "efectivo", amount: "" }],
+      );
+      setIsDeliveryMapFullscreen(false);
+      setIsOrderDraftListOpen(false);
+      setPendingDraftRestore(null);
+      setMobilePanel("resumen");
+      setEditingOrder(null);
+      setEditingSnapshot(null);
+      navigate("/pos", { replace: true, state: null });
+
+      const { error } = await supabase
+        .from("pos_order_drafts")
+        .delete()
+        .eq("id", draft.id)
+        .eq("business_id", businessId);
+
+      if (error) {
+        console.error("Error retirando la orden congelada:", error);
+        addToast(
+          "Orden retomada; no se pudo retirar de la lista de congeladas",
+          "error",
+        );
+        return;
+      }
+
+      setOrderDrafts((drafts) => drafts.filter((item) => item.id !== draft.id));
+      addToast("Orden retomada", "success");
+    } catch (error) {
+      console.error("Error retirando la orden congelada:", error);
+      addToast(
+        "Orden retomada; no se pudo retirar de la lista de congeladas",
+        "error",
+      );
+    } finally {
+      setIsRestoringOrderDraft(false);
+    }
+  };
+
+  const requestRestoreOrderDraft = (draft) => {
+    setIsOrderDraftListOpen(false);
+    if (hasUnsavedPOSData) {
+      setPendingDraftRestore(draft);
+      return;
+    }
+    void restoreOrderDraft(draft);
+  };
+
+  const deleteOrderDraft = async (draft) => {
+    if (!draft?.id || !businessId || deletingDraftId) {
+      addToast("No se pudo eliminar la orden congelada", "error");
+      return;
+    }
+
+    setDeletingDraftId(draft.id);
+    try {
+      const { error } = await supabase
+        .from("pos_order_drafts")
+        .delete()
+        .eq("id", draft.id)
+        .eq("business_id", businessId);
+
+      if (error) {
+        console.error("Error eliminando orden congelada:", error);
+        addToast("No se pudo eliminar la orden congelada", "error");
+        return;
+      }
+
+      setOrderDrafts((drafts) => drafts.filter((item) => item.id !== draft.id));
+      setPendingDraftDeletion(null);
+      addToast("Orden congelada eliminada", "success");
+    } catch (error) {
+      console.error("Error eliminando orden congelada:", error);
+      addToast("No se pudo eliminar la orden congelada", "error");
+    } finally {
+      setDeletingDraftId(null);
+    }
   };
 
   const activeProductSelectedPrice =
@@ -4561,6 +5136,110 @@ const POS = () => {
     </div>
   );
 
+  const renderCustomerNameField = () => (
+    <div className="relative z-40" data-customer-suggestion-field>
+      <TextField
+        label="Nombre"
+        value={customerName}
+        setValue={setCustomerName}
+        placeholder="Ingresa el nombre"
+        size="compact"
+        hideLabel
+        isSuggested={isCustomerFieldSuggested("customerName", customerName)}
+        onChange={(event) => {
+          setCustomerName(event.target.value);
+          setCustomerSuggestionsOpen(true);
+          scheduleCustomerSuggestionDismiss();
+        }}
+        onBlur={(event) => {
+          setCustomerName(formatCustomerName(event.target.value));
+          const suggestionField = event.currentTarget.closest(
+            "[data-customer-suggestion-field]",
+          );
+          if (
+            !(event.relatedTarget instanceof Node) ||
+            !suggestionField?.contains(event.relatedTarget)
+          ) {
+            closeCustomerSuggestions();
+          }
+        }}
+      />
+      {customerSuggestionsOpen &&
+        customerName.trim() &&
+        (customerSuggestions.length > 0 ||
+          isSearchingOrderCustomers ||
+          Boolean(orderCustomerSearchError)) && (
+          <div
+            className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-outline bg-surface shadow-lg shadow-black/20"
+            role="region"
+            aria-label="Clientes"
+            onPointerEnter={clearCustomerSuggestionDismissTimer}
+            onPointerLeave={scheduleCustomerSuggestionDismiss}
+            onFocusCapture={clearCustomerSuggestionDismissTimer}
+            onBlurCapture={(event) => {
+              if (
+                !(event.relatedTarget instanceof Node) ||
+                !event.currentTarget.contains(event.relatedTarget)
+              ) {
+                scheduleCustomerSuggestionDismiss();
+              }
+            }}
+          >
+            <div className="flex h-8 items-center justify-between border-b border-outline/60 px-3">
+              <span className="text-[9px] font-bold uppercase tracking-wider text-on-surface-variant">
+                Clientes
+              </span>
+              <button
+                type="button"
+                aria-label="Cerrar sugerencias"
+                title="Cerrar sugerencias"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={closeCustomerSuggestions}
+                className="flex h-6 w-6 items-center justify-center rounded-md text-on-surface-variant transition-colors hover:bg-surface-hover hover:text-on-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
+              >
+                <span className="material-symbols-outlined text-base">
+                  close
+                </span>
+              </button>
+            </div>
+            <div className="max-h-52 overflow-y-auto">
+              {isSearchingOrderCustomers && (
+                <p className="px-3 py-2 text-xs text-on-surface-variant">
+                  Buscando...
+                </p>
+              )}
+              {orderCustomerSearchError && (
+                <p role="alert" className="px-3 py-2 text-xs text-red-300">
+                  {orderCustomerSearchError}
+                </p>
+              )}
+              {customerSuggestions.length > 0 && (
+                <div role="listbox" aria-label="Clientes">
+                  {customerSuggestions.map((customer) => (
+                    <button
+                      key={customer.id}
+                      type="button"
+                      role="option"
+                      aria-selected="false"
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => selectPosCustomer(customer)}
+                      className="block w-full border-b border-outline/50 px-3 py-2 text-left text-xs font-medium text-on-surface last:border-b-0 hover:bg-surface-hover focus-visible:outline-none focus-visible:bg-surface-hover"
+                    >
+                      <span className="block truncate">
+                        {customer.customer_name}
+                        {customer.customer_phone &&
+                          ` - ${customer.customer_phone}`}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+    </div>
+  );
+
   const deliveryAddressField = (
     <div className="relative z-30">
       <TextField
@@ -4570,6 +5249,7 @@ const POS = () => {
         placeholder="Ingresa el barrio"
         size={isDeliveryMapFullscreen ? "md" : "compact"}
         hideLabel
+        isSuggested={isCustomerFieldSuggested("address", address)}
         onChange={(event) => {
           const value = event.target.value;
           setAddress(value);
@@ -4580,6 +5260,9 @@ const POS = () => {
         onClear={() => {
           setDeliveryPlaceSuggestions([]);
           setDeliveryPlaceSearchError("");
+          setSuggestedCustomerValues((current) =>
+            current ? { ...current, address: "" } : current,
+          );
           handleDeliveryDestinationChange(null);
         }}
       />
@@ -4649,6 +5332,10 @@ const POS = () => {
       placeholder="Pega el enlace o escribe latitud, longitud"
       size={isDeliveryMapFullscreen ? "md" : "compact"}
       hideLabel
+      isSuggested={isCustomerFieldSuggested(
+        "coordinates",
+        deliveryCoordinatesInput,
+      )}
       onChange={(event) => {
         const value = event.target.value;
         setDeliveryCoordinatesInput(value);
@@ -4894,6 +5581,175 @@ const POS = () => {
     }
   };
 
+  const getOrderDraftTitle = (draft) => {
+    const data = draft.draft_data || {};
+    const customerName = String(data.customerName || "").trim();
+    const selectedTable = String(data.selectedTable || "").trim();
+    if (customerName) return customerName;
+    if (selectedTable) return `Mesa ${selectedTable}`;
+    return `Orden ${new Date(draft.created_at).toLocaleString("es-CO", {
+      dateStyle: "short",
+      timeStyle: "short",
+    })}`;
+  };
+
+  const cartHeaderActions = (
+    <div className="flex items-center gap-1">
+      {orderDrafts.length > 0 && (
+        <div className="relative" data-pos-cart-menu>
+          <button
+            type="button"
+            onClick={() => {
+              setIsOrderDraftListOpen((open) => !open);
+              setIsCartActionsMenuOpen(false);
+            }}
+            aria-expanded={isOrderDraftListOpen}
+            aria-label={`Órdenes congeladas: ${orderDrafts.length}`}
+            className="relative flex h-8 w-8 items-center justify-center rounded-lg text-amber-400 transition-colors hover:text-amber-300"
+          >
+            <span className="material-symbols-outlined text-xl">
+              inventory_2
+            </span>
+            <span className="absolute right-0 top-0 flex h-4 min-w-4 items-center justify-center rounded-full border-2 border-background bg-amber-400 px-1 text-[9px] font-black leading-none text-neutral-950">
+              {orderDrafts.length}
+            </span>
+          </button>
+          {isOrderDraftListOpen && (
+            <div className="absolute right-0 top-full z-40 mt-2 max-h-[60vh] w-72 overflow-y-auto rounded-xl border border-outline bg-surface p-2 shadow-2xl">
+              <p className="px-2 py-1 text-[10px] font-black uppercase tracking-widest text-on-surface-variant">
+                Órdenes congeladas
+              </p>
+              <p className="px-2 pb-2 text-[10px] leading-relaxed text-error/70">
+                Se eliminan automáticamente 24 horas después de congelarse.
+              </p>
+              {isLoadingOrderDrafts ? (
+                <p className="px-2 py-3 text-xs text-on-surface-variant">
+                  Cargando...
+                </p>
+              ) : orderDraftsError ? (
+                <p className="px-2 py-3 text-xs text-error">
+                  {orderDraftsError}
+                </p>
+              ) : (
+                <div className="space-y-1">
+                  {orderDrafts.map((draft) => {
+                    const draftCart = Array.isArray(draft.draft_data?.cart)
+                      ? draft.draft_data.cart.filter(
+                          (item) => item && typeof item === "object",
+                        )
+                      : [];
+                    const itemCount = draftCart.reduce(
+                      (sum, item) => sum + Number(item.qty || 0),
+                      0,
+                    );
+
+                    return (
+                      <div
+                        key={draft.id}
+                        className="flex items-center gap-1 rounded-lg hover:bg-surface-hover"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => requestRestoreOrderDraft(draft)}
+                          disabled={
+                            isRestoringOrderDraft || Boolean(deletingDraftId)
+                          }
+                          className="flex min-w-0 flex-1 items-center justify-between gap-3 px-2 py-2 text-left disabled:opacity-50"
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate text-xs font-bold text-on-surface">
+                              {getOrderDraftTitle(draft)}
+                            </span>
+                            <span className="block text-[10px] text-on-surface-variant">
+                              {itemCount} productos
+                            </span>
+                          </span>
+                          <span className="shrink-0 text-xs font-bold text-on-surface">
+                            ${formatPrice(Number(draft.draft_data?.total) || 0)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Eliminar ${getOrderDraftTitle(draft)}`}
+                          title="Eliminar orden congelada"
+                          onClick={() => setPendingDraftDeletion(draft)}
+                          disabled={Boolean(deletingDraftId)}
+                          className="mr-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-error/10 hover:text-error disabled:opacity-50"
+                        >
+                          <span className="material-symbols-outlined text-base">
+                            delete
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="relative" data-pos-cart-menu>
+        <button
+          type="button"
+          onClick={() => {
+            setIsCartActionsMenuOpen((open) => !open);
+            setIsOrderDraftListOpen(false);
+          }}
+          aria-label="Más opciones del carrito"
+          aria-expanded={isCartActionsMenuOpen}
+          className="flex h-8 w-8 items-center justify-center rounded-lg text-neutral-500 transition-colors hover:bg-surface-hover hover:text-on-surface"
+        >
+          <span className="material-symbols-outlined text-xl">more_vert</span>
+        </button>
+        {isCartActionsMenuOpen && (
+          <div className="absolute right-0 top-full z-40 mt-2 w-44 rounded-xl border border-outline bg-surface p-1.5 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => {
+                setIsCartActionsMenuOpen(false);
+                clearCart();
+              }}
+              disabled={cart.length === 0}
+              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold text-on-surface transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span className="material-symbols-outlined text-base">
+                delete_sweep
+              </span>
+              Vaciar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setIsCartActionsMenuOpen(false);
+                void freezeCurrentOrder();
+              }}
+              disabled={
+                !businessId ||
+                cart.length === 0 ||
+                isEditingTableOrder ||
+                isSubmittingOrder ||
+                isSavingOrderDraft
+              }
+              className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-bold text-on-surface transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <span className="material-symbols-outlined text-base">
+                {isSavingOrderDraft ? "progress_activity" : "pause_circle"}
+              </span>
+              <span className="flex flex-col items-start">
+                <span>Congelar</span>
+                <span className="text-[9px] font-medium text-error/70">
+                  Se elimina automáticamente en 24 horas
+                </span>
+              </span>
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
   return (
     <>
       <div
@@ -4953,6 +5809,10 @@ const POS = () => {
                   placeholder="Ingresa el punto de referencia"
                   size="md"
                   hideLabel
+                  isSuggested={isCustomerFieldSuggested(
+                    "referencePoint",
+                    referencePoint,
+                  )}
                 />
                 {deliveryMapStatus}
                 {deliveryCostSummary}
@@ -5046,12 +5906,42 @@ const POS = () => {
               <h2 className="text-base font-black uppercase tracking-tighter text-on-surface">
                 Productos
               </h2>
-              {(!isLoadingProducts || filteredProducts.length > 0) && (
-                <span className="rounded-full bg-surface px-2.5 py-1 text-[10px] font-bold text-on-surface-variant">
-                  {filteredProducts.length}{" "}
-                  {filteredProducts.length === 1 ? "resultado" : "resultados"}
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {(!isLoadingProducts || filteredProducts.length > 0) && (
+                  <span className="rounded-full bg-surface px-2.5 py-1 text-[10px] font-bold text-on-surface-variant">
+                    {filteredProducts.length}{" "}
+                    {filteredProducts.length === 1
+                      ? "resultado"
+                      : "resultados"}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    setProductViewMode((current) =>
+                      current === "grid" ? "list" : "grid",
+                    )
+                  }
+                  aria-label={
+                    productViewMode === "grid"
+                      ? "Cambiar a vista de lista"
+                      : "Cambiar a vista de cuadrícula"
+                  }
+                  aria-pressed={productViewMode === "list"}
+                  title={
+                    productViewMode === "grid"
+                      ? "Cambiar a vista de lista"
+                      : "Cambiar a vista de cuadrícula"
+                  }
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-outline bg-surface text-on-surface-variant transition-colors hover:bg-surface-hover hover:text-on-surface"
+                >
+                  {productViewMode === "grid" ? (
+                    <List size={16} aria-hidden="true" />
+                  ) : (
+                    <LayoutGrid size={16} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             </div>
             <div className="relative group">
               <span className="material-symbols-outlined absolute left-4 top-1/2 -translate-y-1/2 text-on-surface-variant group-focus-within:text-primary transition-colors">
@@ -5126,14 +6016,34 @@ const POS = () => {
               className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-2 custom-sidebar min-[420px]:p-3 lg:p-4"
             >
               {isLoadingProducts && filteredProducts.length === 0 ? (
-                <div className="grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-3">
+                <div
+                  className={
+                    productViewMode === "list"
+                      ? "flex flex-col gap-2"
+                      : "grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-3"
+                  }
+                >
                   {[...Array(8)].map((_, idx) => (
                     <div
                       key={idx}
-                      className="group relative bg-surface rounded-[1.25rem] p-2 flex flex-col animate-pulse"
+                      className={`group relative animate-pulse rounded-[1.25rem] bg-surface p-2 ${
+                        productViewMode === "list"
+                          ? "flex min-h-[72px] items-center gap-3"
+                          : "flex flex-col"
+                      }`}
                     >
-                      <div className="bg-surface-hover/50 rounded-[1rem] h-24 mb-3 border border-outline/[0.03]" />
-                      <div className="px-1 flex-1">
+                      <div
+                        className={`border border-outline/[0.03] bg-surface-hover/50 ${
+                          productViewMode === "list"
+                            ? "h-14 w-14 shrink-0 rounded-xl"
+                            : "mb-3 h-24 rounded-[1rem]"
+                        }`}
+                      />
+                      <div
+                        className={`flex-1 ${
+                          productViewMode === "list" ? "space-y-2" : "px-1"
+                        }`}
+                      >
                         <div className="h-4 bg-white/10 rounded-full w-3/4 mb-3" />
                         <div className="h-5 bg-white/10 rounded-full w-1/2" />
                       </div>
@@ -5155,19 +6065,30 @@ const POS = () => {
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-3">
+                <div
+                  className={
+                    productViewMode === "list"
+                      ? "flex flex-col gap-2"
+                      : "grid grid-cols-1 gap-2 min-[480px]:grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] sm:gap-3"
+                  }
+                >
                   {visibleProducts.map((product) => (
                     <div
                       key={product.id}
                       onClick={() => addToCart(product)}
                       aria-disabled={!isProductCatalogReady}
-                      className={`group relative flex flex-col rounded-[1.25rem] bg-surface transition-all duration-500 hover:bg-surface-hover/50 hover:border-primary-container/40 active:scale-[0.97] ${
+                      className={`group relative rounded-[1.25rem] bg-surface transition-all duration-500 hover:bg-surface-hover/50 hover:border-primary-container/40 active:scale-[0.97] ${
+                        productViewMode === "list"
+                          ? "flex min-h-[76px] items-center gap-3 border-b border-outline/50 px-2 py-2"
+                          : "flex flex-col"
+                      } ${
                         isProductCatalogReady
                           ? "cursor-pointer"
                           : "cursor-wait opacity-80"
                       }`}
                     >
-                      {(inventoryEnabled || product.soldOut) && (
+                      {productViewMode !== "list" &&
+                        (inventoryEnabled || product.soldOut) && (
                         <button
                           type="button"
                           onClick={(event) => {
@@ -5176,7 +6097,7 @@ const POS = () => {
                           }}
                           title="Editar stock del producto"
                           aria-label={`Confirmar edición de stock de ${product.name}`}
-                          className={`absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded-full text-white text-[10px] font-bold uppercase tracking-wider ${
+                          className={`absolute left-2 top-2 z-10 rounded-full px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white ${
                             product.soldOut ||
                             (inventoryEnabled && Number(product.stock) <= 0)
                               ? "bg-red-600"
@@ -5189,24 +6110,33 @@ const POS = () => {
                               ? `Stock: ${formatStockQuantity(product.stock)} ${getProductUnitAbbreviation(product)}`
                               : "Disponible"}
                         </button>
+                        )}
+                      {productViewMode !== "list" && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setShowInfo(
+                              showInfo === product.id ? null : product.id,
+                            );
+                          }}
+                          aria-label={`Ver información de ${product.name}`}
+                          className="absolute top-2 right-2 z-10 flex h-6 w-6 items-center justify-center rounded-full border-primary/30 bg-primary-container/50 text-primary transition-all duration-300 hover:bg-primary-container hover:text-on-surface"
+                        >
+                          <span className="material-symbols-outlined text-sm">
+                            info
+                          </span>
+                        </button>
                       )}
-                      {/* Botón Info - Elevado con Glassmorphism */}
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setShowInfo(
-                            showInfo === product.id ? null : product.id,
-                          );
-                        }}
-                        className="absolute top-2 right-2 w-6 h-6 rounded-full flex items-center justify-center transition-all duration-300 bg-primary-container/50 text-primary border-primary/30 hover:bg-primary-container hover:text-on-surface z-10"
-                      >
-                        <span className="material-symbols-outlined text-sm">
-                          info
-                        </span>
-                      </button>
 
                       {/* Contenedor del icono image */}
-                      <div className="bg-surface-hover/50 rounded-t-[1rem] h-24 flex items-center justify-center border border-outline/[0.03] overflow-hidden relative">
+                      <div
+                        className={`relative flex items-center justify-center overflow-hidden border border-outline/[0.03] bg-surface-hover/50 ${
+                          productViewMode === "list"
+                            ? "ml-1 h-14 w-14 shrink-0 rounded-xl"
+                            : "h-24 rounded-t-[1rem]"
+                        }`}
+                      >
                         {hasUsableProductImage(product.image_url) ? (
                           <>
                             <div className="absolute inset-0 bg-gradient-to-br from-primary-container/10 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-500" />
@@ -5223,7 +6153,13 @@ const POS = () => {
                             className="flex h-full w-full items-center justify-center bg-neutral-200 px-3"
                             aria-label={product.name}
                           >
-                            <span className="truncate text-center text-lg text-neutral-500">
+                            <span
+                              className={`truncate text-center text-neutral-500 ${
+                                productViewMode === "list"
+                                  ? "text-xs"
+                                  : "text-lg"
+                              }`}
+                            >
                               {product.name}
                             </span>
                           </div>
@@ -5231,31 +6167,100 @@ const POS = () => {
                       </div>
 
                       {/* Información de Producto */}
-                      <div className="px-2 pt-1">
-                        <p className="line-clamp-2 min-w-0 break-words font-bold text-on-surface text-sm group-hover:text-primary transition-colors">
-                          {product.name}
-                        </p>
-
-                        <div className="flex items-center justify-between gap-1 pb-2">
-                          <p className="text-primary font-black text-sm tracking-tight">
-                            $ {formatPrice(product.price)}{" "}
-                            <span className="text-[10px] font-bold text-on-surface-variant">
-                              {product.unit?.name || "UNIDAD"}
-                            </span>
-                          </p>
-                          <button
-                            type="button"
-                            onClick={(e) => openNoteModal(e, product)}
-                            className="w-5 h-5 flex items-center justify-center text-on-surface-variant hover:text-primary-container transition-colors"
-                            title="Agregar instrucciones especiales"
-                            aria-label={`Agregar instrucciones especiales a ${product.name}`}
-                          >
-                            <span className="material-symbols-outlined text-xl">
-                              add_notes
-                            </span>
-                          </button>
+                      {productViewMode === "list" ? (
+                        <div className="flex min-w-0 flex-1 items-center gap-3 py-1">
+                          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <p className="line-clamp-1 min-w-0 break-words text-sm font-bold text-on-surface transition-colors group-hover:text-primary">
+                              {product.name}
+                            </p>
+                            <p className="text-sm font-black tracking-tight text-primary">
+                              $ {formatPrice(product.price)}{" "}
+                              <span className="text-[10px] font-bold text-on-surface-variant">
+                                {product.unit?.name || "UNIDAD"}
+                              </span>
+                            </p>
+                            {(inventoryEnabled || product.soldOut) && (
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setProductStockToEdit(product);
+                                }}
+                                title="Editar stock del producto"
+                                aria-label={`Confirmar edición de stock de ${product.name}`}
+                                className={`w-fit rounded-full px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white ${
+                                  product.soldOut ||
+                                  (inventoryEnabled &&
+                                    Number(product.stock) <= 0)
+                                    ? "bg-red-600"
+                                    : "bg-green-600"
+                                }`}
+                              >
+                                {product.soldOut
+                                  ? "Agotado"
+                                  : inventoryEnabled
+                                    ? `Stock: ${formatStockQuantity(product.stock)} ${getProductUnitAbbreviation(product)}`
+                                    : "Disponible"}
+                              </button>
+                            )}
+                          </div>
+                          <div className="flex shrink-0 flex-col items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={(e) => openNoteModal(e, product)}
+                              className="flex h-7 w-7 items-center justify-center text-on-surface-variant transition-colors hover:text-primary-container"
+                              title="Agregar instrucciones especiales"
+                              aria-label={`Agregar instrucciones especiales a ${product.name}`}
+                            >
+                              <span className="material-symbols-outlined text-xl">
+                                add_notes
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setShowInfo(
+                                  showInfo === product.id ? null : product.id,
+                                );
+                              }}
+                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-on-surface-variant transition-colors hover:bg-primary-container/15 hover:text-primary-container"
+                              title="Ver información del producto"
+                              aria-label={`Ver información de ${product.name}`}
+                            >
+                              <span className="material-symbols-outlined text-xl">
+                                info
+                              </span>
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="px-2 pt-1">
+                          <p className="line-clamp-2 min-w-0 break-words font-bold text-on-surface text-sm transition-colors group-hover:text-primary">
+                            {product.name}
+                          </p>
+
+                          <div className="flex items-center justify-between gap-1 pb-2">
+                            <p className="text-primary font-black text-sm tracking-tight">
+                              $ {formatPrice(product.price)}{" "}
+                              <span className="text-[10px] font-bold text-on-surface-variant">
+                                {product.unit?.name || "UNIDAD"}
+                              </span>
+                            </p>
+                            <button
+                              type="button"
+                              onClick={(e) => openNoteModal(e, product)}
+                              className="w-5 h-5 flex items-center justify-center text-on-surface-variant hover:text-primary-container transition-colors"
+                              title="Agregar instrucciones especiales"
+                              aria-label={`Agregar instrucciones especiales a ${product.name}`}
+                            >
+                              <span className="material-symbols-outlined text-xl">
+                                add_notes
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Info button only (modal rendered globally) */}
                     </div>
@@ -5264,7 +6269,11 @@ const POS = () => {
                     <div
                       ref={productListSentinelRef}
                       aria-hidden="true"
-                      className="col-span-full h-1"
+                      className={
+                        productViewMode === "list"
+                          ? "h-1 w-full"
+                          : "col-span-full h-1"
+                      }
                     />
                   )}
                 </div>
@@ -5366,13 +6375,15 @@ const POS = () => {
             );
           })()}
 
-        {/* Barra de Método de Entrega Vertical */}
+        {/* Panel de Entrega */}
         <div
           className={`${mobilePanel !== "datos" ? "hidden" : "block"} lg:block bg-background border-l border-outline p-3 w-full h-full overflow-y-auto custom-sidebar`}
         >
-          <h2 className="text-base font-black uppercase tracking-tighter mb-3 ml-1 text-on-surface">
-            Método de Entrega
-          </h2>
+          <div className="mb-3 ml-1">
+            <h2 className="text-base font-black uppercase tracking-tighter text-on-surface">
+              Entrega
+            </h2>
+          </div>
 
           {/* Botones en Grid Indestructible */}
           <div
@@ -5430,17 +6441,7 @@ const POS = () => {
                 </span>
                 Autorellenar
               </button>
-              <TextField
-                label="Nombre"
-                value={customerName}
-                setValue={setCustomerName}
-                placeholder="Ingresa el nombre"
-                size="compact"
-                hideLabel
-                onBlur={(event) =>
-                  setCustomerName(formatCustomerName(event.target.value))
-                }
-              />
+              {renderCustomerNameField()}
               <TextField
                 label="Número"
                 value={customerNumber}
@@ -5449,6 +6450,10 @@ const POS = () => {
                 type="number"
                 size="compact"
                 hideLabel
+                isSuggested={isCustomerFieldSuggested(
+                  "customerNumber",
+                  customerNumber,
+                )}
                 onChange={(e) =>
                   setCustomerNumber(normalizePhoneNumber(e.target.value))
                 }
@@ -5467,17 +6472,7 @@ const POS = () => {
                 </span>
                 Autorellenar
               </button>
-              <TextField
-                label="Nombre"
-                value={customerName}
-                setValue={setCustomerName}
-                placeholder="Ingresa el nombre"
-                size="compact"
-                hideLabel
-                onBlur={(event) =>
-                  setCustomerName(formatCustomerName(event.target.value))
-                }
-              />
+              {renderCustomerNameField()}
               <TextField
                 label="Número"
                 value={customerNumber}
@@ -5486,6 +6481,10 @@ const POS = () => {
                 type="number"
                 size="compact"
                 hideLabel
+                isSuggested={isCustomerFieldSuggested(
+                  "customerNumber",
+                  customerNumber,
+                )}
                 onChange={(e) =>
                   setCustomerNumber(normalizePhoneNumber(e.target.value))
                 }
@@ -5750,17 +6749,7 @@ const POS = () => {
                 </span>
                 Autorellenar
               </button>
-              <TextField
-                label="Nombre"
-                value={customerName}
-                setValue={setCustomerName}
-                placeholder="Ingresa el nombre"
-                size="compact"
-                hideLabel
-                onBlur={(event) =>
-                  setCustomerName(formatCustomerName(event.target.value))
-                }
-              />
+              {renderCustomerNameField()}
               <TextField
                 label="Número"
                 value={customerNumber}
@@ -5769,6 +6758,10 @@ const POS = () => {
                 type="number"
                 size="compact"
                 hideLabel
+                isSuggested={isCustomerFieldSuggested(
+                  "customerNumber",
+                  customerNumber,
+                )}
                 onChange={(e) =>
                   setCustomerNumber(normalizePhoneNumber(e.target.value))
                 }
@@ -5782,6 +6775,10 @@ const POS = () => {
                 placeholder="Ingresa el punto de referencia"
                 size={isDeliveryMapFullscreen ? "md" : "compact"}
                 hideLabel
+                isSuggested={isCustomerFieldSuggested(
+                  "referencePoint",
+                  referencePoint,
+                )}
               />
 
               {!isDeliveryMapFullscreen && (
@@ -5814,17 +6811,7 @@ const POS = () => {
                 </span>
                 Autorellenar
               </button>
-              <TextField
-                label="Nombre"
-                value={customerName}
-                setValue={setCustomerName}
-                placeholder="Ingresa el nombre"
-                size="compact"
-                hideLabel
-                onBlur={(event) =>
-                  setCustomerName(formatCustomerName(event.target.value))
-                }
-              />
+              {renderCustomerNameField()}
               <TextField
                 label="Número"
                 value={customerNumber}
@@ -5833,6 +6820,10 @@ const POS = () => {
                 type="number"
                 size="compact"
                 hideLabel
+                isSuggested={isCustomerFieldSuggested(
+                  "customerNumber",
+                  customerNumber,
+                )}
                 onChange={(e) =>
                   setCustomerNumber(normalizePhoneNumber(e.target.value))
                 }
@@ -5844,6 +6835,10 @@ const POS = () => {
                 placeholder="Ingresa la ubicación"
                 size="compact"
                 hideLabel
+                isSuggested={isCustomerFieldSuggested(
+                  "locationText",
+                  locationText,
+                )}
               />
             </div>
           )}
@@ -5851,24 +6846,12 @@ const POS = () => {
 
         {/* Carrito Lateral - Contenedor Principal (DESKTOP) */}
         <div className="bg-background border-l border-outline hidden lg:flex flex-col h-screen overflow-hidden">
-          {/* Header: Título y Acción de Limpiar */}
+          {/* Header: Título y acciones del carrito */}
           <div className="p-4 pb-2 flex justify-between items-center flex-shrink-0">
             <h2 className="text-base font-black uppercase tracking-tighter text-on-surface">
               Resumen
             </h2>
-            {cart.length > 0 && (
-              <button
-                onClick={clearCart}
-                className="group flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-red-500/10 transition-all"
-              >
-                <span className="material-symbols-outlined text-sm text-neutral-500 group-hover:text-red-500">
-                  delete_sweep
-                </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 group-hover:text-red-500">
-                  Vaciar
-                </span>
-              </button>
-            )}
+            {cartHeaderActions}
           </div>
 
           {/* Lista de Productos - Scrollable */}
@@ -6215,24 +7198,12 @@ const POS = () => {
         <div
           className={`${mobilePanel !== "resumen" ? "hidden" : "block"} lg:hidden bg-background border-l border-outline flex flex-col h-screen overflow-hidden`}
         >
-          {/* Header: Título y Acción de Limpiar */}
+          {/* Header: Título y acciones del carrito */}
           <div className="p-4 pb-2 flex justify-between items-center flex-shrink-0">
             <h2 className="text-base font-black uppercase tracking-tighter text-on-surface">
               Resumen
             </h2>
-            {cart.length > 0 && (
-              <button
-                onClick={clearCart}
-                className="group flex items-center gap-1 px-2 py-1 rounded-lg hover:bg-red-500/10 transition-all"
-              >
-                <span className="material-symbols-outlined text-sm text-neutral-500 group-hover:text-red-500">
-                  delete_sweep
-                </span>
-                <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500 group-hover:text-red-500">
-                  Vaciar
-                </span>
-              </button>
-            )}
+            {cartHeaderActions}
           </div>
 
           {/* Lista de Productos - Scrollable */}
@@ -7014,6 +7985,86 @@ const POS = () => {
                 className="flex-1 rounded-xl bg-violet-600 px-4 py-3 text-xs font-black uppercase tracking-widest text-white hover:bg-violet-500"
               >
                 Sí, editar
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {pendingDraftDeletion && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-background/70 p-4">
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="delete-draft-title"
+            className="w-full max-w-sm rounded-2xl border border-outline bg-surface p-6 shadow-2xl"
+          >
+            <h3
+              id="delete-draft-title"
+              className="mb-3 text-lg font-bold text-on-surface"
+            >
+              ¿Eliminar orden congelada?
+            </h3>
+            <p className="mb-6 text-sm text-on-surface-variant">
+              Se eliminará “{getOrderDraftTitle(pendingDraftDeletion)}” y no se
+              podrá recuperar.
+            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setPendingDraftDeletion(null)}
+                disabled={Boolean(deletingDraftId)}
+                className="flex-1 rounded-xl bg-surface-hover py-2 text-sm font-bold text-on-surface transition-colors hover:bg-surface disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void deleteOrderDraft(pendingDraftDeletion)}
+                disabled={Boolean(deletingDraftId)}
+                className="flex-1 rounded-xl bg-error py-2 text-sm font-bold text-on-surface transition-colors hover:bg-error/80 disabled:opacity-50"
+              >
+                {deletingDraftId ? "Eliminando..." : "Eliminar"}
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {pendingDraftRestore && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/70 p-4">
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="restore-draft-title"
+            className="w-full max-w-sm rounded-2xl border border-outline bg-surface p-6 shadow-2xl"
+          >
+            <h3
+              id="restore-draft-title"
+              className="mb-3 text-lg font-bold text-on-surface"
+            >
+              ¿Retomar orden congelada?
+            </h3>
+            <p className="mb-6 text-sm text-on-surface-variant">
+              Ya tienes una orden en curso. Si continúas, se reemplazará por “
+              {getOrderDraftTitle(pendingDraftRestore)}”.
+            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setPendingDraftRestore(null)}
+                disabled={isRestoringOrderDraft}
+                className="flex-1 rounded-xl bg-surface-hover py-2 text-sm font-bold text-on-surface transition-colors hover:bg-surface disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void restoreOrderDraft(pendingDraftRestore)}
+                disabled={isRestoringOrderDraft}
+                className="flex-1 rounded-xl bg-primary-container py-2 text-sm font-bold text-on-surface transition-colors hover:brightness-110 disabled:opacity-50"
+              >
+                {isRestoringOrderDraft ? "Abriendo..." : "Retomar orden"}
               </button>
             </div>
           </section>

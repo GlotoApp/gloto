@@ -309,11 +309,13 @@ const Productos = ({ section = "productos" }) => {
       name: category.name,
       order_index: Number(category.order_index || 0),
       printer_id: category.printer_id || null,
+      is_visible_in_shop: category.is_visible_in_shop !== false,
+      is_visible_in_pos: category.is_visible_in_pos !== false,
     }));
     const { error } = await supabase.from("categories_shop").upsert(records);
     if (error) {
       console.error("Error guardando categorías:", error);
-      alert("No se pudo guardar el orden de las categorías.");
+      alert("No se pudieron guardar los cambios de las categorías.");
       return false;
     }
 
@@ -362,8 +364,16 @@ const Productos = ({ section = "productos" }) => {
       ) + 1;
     const { data, error } = await supabase
       .from("categories_shop")
-      .insert({ business_id: businessId, name, order_index: orderIndex })
-      .select("id,business_id,name,order_index,created_at")
+      .insert({
+        business_id: businessId,
+        name,
+        order_index: orderIndex,
+        is_visible_in_shop: true,
+        is_visible_in_pos: true,
+      })
+      .select(
+        "id,business_id,name,order_index,created_at,is_visible_in_shop,is_visible_in_pos",
+      )
       .single();
 
     if (error) {
@@ -706,7 +716,9 @@ const Productos = ({ section = "productos" }) => {
       ] = await Promise.all([
         supabase
           .from("categories_shop")
-          .select("id, business_id, name, order_index, printer_id, created_at")
+          .select(
+            "id, business_id, name, order_index, printer_id, created_at, is_visible_in_shop, is_visible_in_pos",
+          )
           .eq("business_id", profile.business_id)
           .order("order_index", { ascending: true })
           .order("created_at", { ascending: true }),

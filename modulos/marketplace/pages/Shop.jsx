@@ -533,7 +533,9 @@ const Shop = () => {
           businessInfoQuery,
           supabase
             .from("categories_shop")
-            .select("id,name,icon_url,order_index,created_at")
+            .select(
+              "id,name,icon_url,order_index,created_at,is_visible_in_shop",
+            )
             .eq("business_id", data.id)
             .order("order_index", { ascending: true })
             .order("created_at", { ascending: true }),
@@ -643,10 +645,21 @@ const Shop = () => {
             nombre: categoria.name,
             icon: categoria.icon_url,
             orderIndex: Number(categoria.order_index || 0),
+            isVisibleInShop: categoria.is_visible_in_shop !== false,
           }),
         );
+        const categoriasVisibles = categoriasMapeadas.filter(
+          (categoria) => categoria.isVisibleInShop,
+        );
+        const hiddenShopCategoryIds = new Set(
+          (categoriasRes.data || [])
+            .filter((categoria) => categoria.is_visible_in_shop === false)
+            .map((categoria) => categoria.id),
+        );
 
-        const productosData = productosRes.data || [];
+        const productosData = (productosRes.data || []).filter(
+          (producto) => !hiddenShopCategoryIds.has(producto.category_id),
+        );
         const productsItemsMap = {};
         const productsGroupsMap = {};
         const optionItemsByProduct = {};
@@ -741,7 +754,7 @@ const Shop = () => {
         );
 
         // Pintar la tienda con los datos críticos sin esperar opciones secundarias.
-        setCategorias(categoriasMapeadas);
+        setCategorias(categoriasVisibles);
         setProductosState(productosMapeados);
 
         if (productosData.length > 0) {

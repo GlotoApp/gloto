@@ -1144,30 +1144,11 @@ export default function MesasPOS() {
     if (!businessIdParam) return;
 
     const cachedProducts = readProductsCache(businessIdParam);
-    if (cachedProducts.length > 0) {
-      setProducts(cachedProducts);
-    }
 
     try {
-      const { data, error } = await supabase
-        .from("products")
-        .select(
-          "id,name,description,price,stock,image_url,is_active,is_sold_out,category_id,order_index,created_at",
-        )
-        .eq("business_id", businessIdParam)
-        .eq("is_active", true)
-        .order("order_index", { ascending: true })
-        .order("created_at", { ascending: true });
-
-      if (error) {
-        console.error("Error cargando productos:", error);
-        setProducts([]);
-        return;
-      }
-
       const { data: categoryData, error: categoryError } = await supabase
         .from("categories_shop")
-        .select("id,name,order_index,created_at")
+        .select("id,name,order_index,created_at,is_visible_in_pos")
         .eq("business_id", businessIdParam)
         .order("order_index", { ascending: true })
         .order("created_at", { ascending: true });
@@ -1180,10 +1161,38 @@ export default function MesasPOS() {
         result[item.id] = item.name;
         return result;
       }, {});
+      const hiddenPosCategoryIds = new Set(
+        (categoryData || [])
+          .filter((category) => category.is_visible_in_pos === false)
+          .map((category) => category.id),
+      );
+      const visibleCachedProducts = cachedProducts.filter(
+        (product) => !hiddenPosCategoryIds.has(product.category),
+      );
+      setProducts(visibleCachedProducts);
+
+      const { data, error } = await supabase
+        .from("products")
+        .select(
+          "id,name,description,price,stock,image_url,is_active,is_sold_out,category_id,order_index,created_at",
+        )
+        .eq("business_id", businessIdParam)
+        .eq("is_active", true)
+        .order("order_index", { ascending: true })
+        .order("created_at", { ascending: true });
+
+      if (error) {
+        console.error("Error cargando productos:", error);
+        return;
+      }
+
+      const visibleProducts = (data || []).filter(
+        (product) => !hiddenPosCategoryIds.has(product.category_id),
+      );
 
       let optionGroupsByProduct = {};
-      if ((data || []).length > 0) {
-        const productIds = data.map((item) => item.id);
+      if (visibleProducts.length > 0) {
+        const productIds = visibleProducts.map((item) => item.id);
         const [groupsRes, itemsRes] = await Promise.all([
           supabase
             .from("product_option_groups")
@@ -1212,7 +1221,7 @@ export default function MesasPOS() {
         });
 
         optionGroupsByProduct = Object.fromEntries(
-          data.map((product) => [
+          visibleProducts.map((product) => [
             product.id,
             buildProductOptionGroups(
               groupsByProduct[product.id] || [],
@@ -1224,7 +1233,7 @@ export default function MesasPOS() {
         );
       }
 
-      const normalizedProducts = (data || []).map((item) => ({
+      const normalizedProducts = visibleProducts.map((item) => ({
         id: item.id,
         productId: item.id,
         nombre: item.name,

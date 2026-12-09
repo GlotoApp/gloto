@@ -474,6 +474,7 @@ const OrderCard = memo(
     const [pickupCodeCopied, setPickupCodeCopied] = useState(false);
     const [pickupCodeCopyError, setPickupCodeCopyError] = useState("");
     const cardRef = useRef(null);
+
     useEffect(() => {
       if (!autoOpen) return;
       setIsOpen(true);
