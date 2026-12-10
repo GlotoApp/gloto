@@ -15,6 +15,7 @@ import {
   Plus,
   LayoutGrid,
   List,
+  MoreVertical,
 } from "lucide-react";
 import SplitPaymentModal from "./SplitPaymentModal";
 import { printOrderInvoice } from "./OrderInvoice";
@@ -955,6 +956,10 @@ const POS = () => {
   const [floorAreas, setFloorAreas] = useState([]);
   const [configuredTables, setConfiguredTables] = useState([]);
   const [floorTableStatuses, setFloorTableStatuses] = useState(null);
+  const [floorTableOrderIds, setFloorTableOrderIds] = useState({});
+  const [openFloorTableMenuId, setOpenFloorTableMenuId] = useState(null);
+  const [floorTableToClose, setFloorTableToClose] = useState(null);
+  const [closingFloorTableId, setClosingFloorTableId] = useState(null);
   const [floorTableStatusError, setFloorTableStatusError] = useState("");
   const [isLoadingConfiguredTables, setIsLoadingConfiguredTables] =
     useState(false);
@@ -1028,6 +1033,31 @@ const POS = () => {
       document.removeEventListener("keydown", closeMenus);
     };
   }, [isCartActionsMenuOpen, isOrderDraftListOpen]);
+
+  useEffect(() => {
+    if (!openFloorTableMenuId) return undefined;
+
+    const closeFloorTableMenu = (event) => {
+      if (event.type === "keydown") {
+        if (event.key === "Escape") setOpenFloorTableMenuId(null);
+        return;
+      }
+
+      const menu = event.target instanceof Element
+        ? event.target.closest("[data-floor-table-menu]")
+        : null;
+      if (menu?.getAttribute("data-floor-table-menu") !== openFloorTableMenuId) {
+        setOpenFloorTableMenuId(null);
+      }
+    };
+
+    document.addEventListener("pointerdown", closeFloorTableMenu);
+    document.addEventListener("keydown", closeFloorTableMenu);
+    return () => {
+      document.removeEventListener("pointerdown", closeFloorTableMenu);
+      document.removeEventListener("keydown", closeFloorTableMenu);
+    };
+  }, [openFloorTableMenuId]);
 
   useEffect(() => {
     if (orderDrafts.length === 0) setIsOrderDraftListOpen(false);
@@ -1566,6 +1596,7 @@ const POS = () => {
       setFloorAreas([]);
       setConfiguredTables([]);
       setFloorTableStatuses(null);
+      setFloorTableOrderIds({});
       setFloorTableStatusError("");
       setConfiguredTablesError("");
       return undefined;
@@ -1576,7 +1607,7 @@ const POS = () => {
       const { data, error } = await supabase
         .from("orders")
         .select(
-          "mesa, status, table_status, is_reservation, fecha_reserva, created_at",
+          "id, mesa, status, table_status, is_reservation, fecha_reserva, created_at",
         )
         .eq("business_id", businessId)
         .eq("order_type", "table")
@@ -1599,6 +1630,7 @@ const POS = () => {
       ];
       const today = getLocalDateKey();
       const statuses = {};
+      const orderIds = {};
       (data || []).forEach((order) => {
         const label = String(order.mesa ?? "").trim();
         if (!label || Object.prototype.hasOwnProperty.call(statuses, label)) {
@@ -1611,7 +1643,10 @@ const POS = () => {
         const orderStatus = String(order.status ?? "")
           .trim()
           .toLowerCase();
-        if (tableStatus === "cerrada") return;
+        if (tableStatus === "cerrada") {
+          statuses[label] = "available";
+          return;
+        }
 
         if (Boolean(order.is_reservation) || tableStatus === "reserva") {
           if (!order.fecha_reserva || order.fecha_reserva === today) {
@@ -1623,6 +1658,7 @@ const POS = () => {
         if (order.table_status == null) {
           if (activeStatuses.includes(orderStatus)) {
             statuses[label] = "occupied";
+            orderIds[label] = order.id;
           }
           return;
         }
@@ -1633,9 +1669,11 @@ const POS = () => {
           statuses[label] = "dirty";
         } else {
           statuses[label] = "occupied";
+          orderIds[label] = order.id;
         }
       });
       setFloorTableStatuses(statuses);
+      setFloorTableOrderIds(orderIds);
       setFloorTableStatusError("");
     };
 
@@ -2777,6 +2815,43 @@ const POS = () => {
         setToastItems((prev) => prev.filter((t) => t.id !== id));
       }, 400);
     }, 2200);
+  };
+
+  const closeFloorTable = async () => {
+    if (!floorTableToClose?.orderId || !businessId || closingFloorTableId) {
+      return;
+    }
+
+    setClosingFloorTableId(floorTableToClose.id);
+    try {
+      const { error } = await supabase.rpc("close_table_order", {
+        p_order_id: floorTableToClose.orderId,
+        p_business_id: businessId,
+      });
+
+      if (error) {
+        console.error("Error cerrando mesa desde POS:", error);
+        addToast("No se pudo cerrar la mesa.", "error");
+        return;
+      }
+
+      setFloorTableStatuses((current) => ({
+        ...(current || {}),
+        [floorTableToClose.label]: "available",
+      }));
+      setFloorTableOrderIds((current) => {
+        const next = { ...current };
+        delete next[floorTableToClose.label];
+        return next;
+      });
+      addToast(`Mesa ${floorTableToClose.label} cerrada.`, "success");
+      setFloorTableToClose(null);
+    } catch (error) {
+      console.error("Error inesperado cerrando mesa desde POS:", error);
+      addToast("No se pudo cerrar la mesa.", "error");
+    } finally {
+      setClosingFloorTableId(null);
+    }
   };
 
   const addProductToast = (name) => {
@@ -4333,13 +4408,7 @@ const POS = () => {
 
     if (isEditingTableOrder && editingOrder?.orderId) {
       orderPayload.order_number = editingOrder.orderNumber || orderNumber;
-      const wasDispatched = ["dispatched", "despachado"].includes(
-        String(editingOrder.orderStatus || "").toLowerCase(),
-      );
-      orderPayload.status =
-        deliveryMethod === "table" && wasDispatched
-          ? "pending"
-          : editingOrder.orderStatus || orderStatus;
+      orderPayload.status = editingOrder.orderStatus || orderStatus;
       orderPayload.table_status = deliveryMethod === "table" ? "ocupada" : null;
       orderPayload.is_reservation = false;
       if (Boolean(editingOrder.isReservation)) {
@@ -4378,7 +4447,7 @@ const POS = () => {
     try {
       if (isEditingTableOrder && editingOrder?.orderId) {
         const { error: replaceOrderError } = await supabase.rpc(
-          "replace_pos_order_items_with_inventory",
+          "replace_pos_order_items_with_inventory_and_kitchen_state",
           {
             p_order_id: editingOrder.orderId,
             p_order: orderPayload,
@@ -6578,32 +6647,105 @@ const POS = () => {
                           y: table.positionY,
                         };
 
+                        const menuOpen = openFloorTableMenuId === table.id;
+                        const tableOrderId = floorTableOrderIds[table.label];
+                        const canCloseTable =
+                          status === "occupied" && Boolean(tableOrderId);
+
                         return (
-                          <button
+                          <div
                             key={table.id}
-                            type="button"
-                            onClick={() => setSelectedTable(table.label)}
-                            aria-label={`Mesa ${table.label}, ${appearance.label}`}
-                            aria-pressed={selected}
-                            title={`Mesa ${table.label} · ${appearance.label}`}
+                            className={`absolute ${menuOpen ? "z-40" : "z-10"}`}
                             style={{
                               left: `${position.x}%`,
                               top: `${position.y}%`,
                             }}
-                            className={`absolute z-10 grid -translate-x-1/2 -translate-y-1/2 place-items-center border-2 font-extrabold shadow-lg transition-[transform,box-shadow] hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 ${shapeClass} ${appearance.className} ${
-                              selected
-                                ? "z-20 scale-110 ring-2 ring-violet-400 ring-offset-2 ring-offset-[#111315]"
-                                : ""
-                            }`}
                           >
-                            <span className="text-sm leading-none">
-                              {table.label}
-                            </span>
-                            <span
-                              aria-hidden="true"
-                              className={`absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-[#111315] ${appearance.indicatorClassName}`}
-                            />
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => setSelectedTable(table.label)}
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                setOpenFloorTableMenuId(table.id);
+                              }}
+                              aria-label={`Mesa ${table.label}, ${appearance.label}`}
+                              aria-pressed={selected}
+                              title={`Mesa ${table.label} · ${appearance.label}`}
+                              className={`absolute left-0 top-0 grid -translate-x-1/2 -translate-y-1/2 place-items-center border-2 font-extrabold shadow-lg transition-[transform,box-shadow] hover:scale-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-violet-300 ${shapeClass} ${appearance.className} ${
+                                selected
+                                  ? "z-20 scale-110 ring-2 ring-violet-400 ring-offset-2 ring-offset-[#111315]"
+                                  : ""
+                              }`}
+                            >
+                              <span className="text-sm leading-none">
+                                {table.label}
+                              </span>
+                              <span
+                                aria-hidden="true"
+                                className={`absolute -right-1 -top-1 h-3 w-3 rounded-full border-2 border-[#111315] ${appearance.indicatorClassName}`}
+                              />
+                            </button>
+                            <div
+                              className="absolute left-5 top-[-1.75rem] z-30"
+                              data-floor-table-menu={table.id}
+                            >
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setOpenFloorTableMenuId((current) =>
+                                    current === table.id ? null : table.id,
+                                  );
+                                }}
+                                aria-label={`Acciones para mesa ${table.label}`}
+                                aria-haspopup="menu"
+                                aria-expanded={menuOpen}
+                                title={`Acciones para mesa ${table.label}`}
+                                className="flex h-6 w-6 items-center justify-center rounded-full text-slate-200 shadow-lg transition-colors hover:text-white"
+                              >
+                                <MoreVertical size={13} />
+                              </button>
+                              {menuOpen && (
+                                <div
+                                  role="menu"
+                                  aria-label={`Acciones para mesa ${table.label}`}
+                                  className={`absolute z-50 w-36 rounded-xl border border-white/10 bg-[#111315] p-1.5 shadow-2xl ${
+                                    position.x > 65 ? "right-0" : "left-0"
+                                  } ${
+                                    position.y > 65
+                                      ? "bottom-12 mb-1"
+                                      : "top-12 mt-1"
+                                  }`}
+                                >
+                                  <button
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={
+                                      !canCloseTable ||
+                                      Boolean(closingFloorTableId)
+                                    }
+                                    onClick={() => {
+                                      setOpenFloorTableMenuId(null);
+                                      setFloorTableToClose({
+                                        id: table.id,
+                                        label: table.label,
+                                        orderId: tableOrderId,
+                                      });
+                                    }}
+                                    title={
+                                      canCloseTable
+                                        ? "Cerrar la orden y liberar la mesa"
+                                        : "No hay una orden activa para cerrar"
+                                    }
+                                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-red-300 transition-colors hover:bg-red-500/10 disabled:cursor-not-allowed disabled:opacity-40"
+                                  >
+                                    <X size={14} />
+                                    Cerrar mesa
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         );
                       })}
                       {selectedAreaTables.length === 0 && (
@@ -8099,6 +8241,44 @@ const POS = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {floorTableToClose && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <section
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="close-floor-table-title"
+            className="w-full max-w-sm rounded-2xl border border-white/10 bg-[#111315] p-5 shadow-2xl"
+          >
+            <h3
+              id="close-floor-table-title"
+              className="text-base font-black text-white"
+            >
+              ¿Cerrar mesa {floorTableToClose.label}?
+            </h3>
+            <p className="mt-2 text-sm leading-relaxed text-slate-400">
+              La mesa se liberará. Seguirás en el POS.
+            </p>
+            <div className="mt-5 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setFloorTableToClose(null)}
+                disabled={Boolean(closingFloorTableId)}
+                className="flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-xs font-bold text-slate-300 transition-colors hover:bg-white/10 disabled:opacity-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void closeFloorTable()}
+                disabled={Boolean(closingFloorTableId)}
+                className="flex-1 rounded-xl bg-red-600 px-3 py-2.5 text-xs font-black text-white transition-colors hover:bg-red-500 disabled:opacity-50"
+              >
+                {closingFloorTableId ? "Cerrando..." : "Cerrar mesa"}
+              </button>
+            </div>
+          </section>
         </div>
       )}
       {showOrderSentModal && sentOrder && (

@@ -15,9 +15,11 @@ import {
   X,
   MoreVertical,
   ExternalLink,
+  LoaderCircle,
 } from "lucide-react";
 import { useNavigate, useOutletContext } from "react-router-dom";
 import { supabase } from "../../src/lib/supabaseClient";
+import { loadAssignedCourierNames } from "../../src/lib/assignedCourierNames";
 import { useAuth } from "../../src/components/AuthContext";
 import { getEnabledDeliveryMethods } from "../../src/lib/deliveryMethods";
 import { normalizeKitchenDeliveryType } from "../../src/lib/kitchenDeliveryFilters";
@@ -81,6 +83,72 @@ const KitchenStageTimer = ({ startedAt }) => {
       <Clock size={11} />
       {formatKitchenElapsedTime(startedAt, currentTime)}
     </span>
+  );
+};
+
+const KitchenPickupCode = ({ orderId, courierName }) => {
+  const [pickupCode, setPickupCode] = useState("");
+  const [pickupCodeLoading, setPickupCodeLoading] = useState(true);
+  const [pickupCodeError, setPickupCodeError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+
+    supabase
+      .rpc("get_store_order_pickup_code", { p_order_id: orderId })
+      .then(({ data, error }) => {
+        if (error) throw error;
+        if (typeof data !== "string" || !/^\d{4}$/.test(data)) {
+          throw new Error("El código de recogida no está disponible.");
+        }
+        if (active) setPickupCode(data);
+      })
+      .catch((error) => {
+        console.error("No se pudo consultar el código de recogida:", error);
+        if (active) {
+          setPickupCodeError(
+            error.message || "No se pudo consultar el código de recogida.",
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setPickupCodeLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [orderId]);
+
+  return (
+    <section
+      aria-live="polite"
+      className="mb-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.06] p-3"
+    >
+      <p className="text-[9px] font-black uppercase tracking-widest text-amber-200">
+        Código de recogida para el domiciliario
+      </p>
+      <p className="mt-1 text-[10px] text-amber-100/70">
+        Domiciliario:{" "}
+        <span className="font-semibold text-white">
+          {courierName || "No disponible"}
+        </span>
+      </p>
+      {pickupCodeLoading ? (
+        <p className="mt-2 flex items-center gap-2 text-xs text-neutral-300">
+          <LoaderCircle size={14} className="animate-spin" />
+          Cargando código...
+        </p>
+      ) : pickupCode ? (
+        <p className="mt-1 font-mono text-2xl font-black tracking-[0.3em] text-white">
+          {pickupCode}
+        </p>
+      ) : (
+        <p role="alert" className="mt-2 text-xs text-rose-200">
+          {pickupCodeError || "El código de recogida no está disponible."}
+        </p>
+      )}
+    </section>
   );
 };
 
@@ -154,17 +222,18 @@ const mapOrderToKitchen = (
   order,
   optionPricesByProduct = {},
   unitsByProduct = {},
+  courierName = "",
 ) => {
   const databaseStatus = String(order.status || "pending").toLowerCase();
   const tipoEntrega = normalizeKitchenDeliveryType(order);
   const deliveryStatus = String(order.delivery_status || "").toLowerCase();
-  const courierDeliveryAvailable =
+  const courierDeliveryCompleted =
     tipoEntrega === "delivery" &&
     databaseStatus === "dispatched" &&
-    deliveryStatus === "available";
+    ["available", "assigned"].includes(deliveryStatus);
   const estado =
     normalizeKitchenStatus(databaseStatus) ||
-    (courierDeliveryAvailable ? "listo" : null);
+    (courierDeliveryCompleted ? "listo" : null);
   const kitchenStatusStartedAt =
     order.kitchen_status_started_at ||
     (estado === "nuevos"
@@ -178,6 +247,7 @@ const mapOrderToKitchen = (
     databaseId: order.id,
     databaseStatus,
     deliveryStatus,
+    courierName,
     cliente: order.customer_name || "Consumidor Final",
     hora: new Date(order.created_at).toLocaleTimeString("es-CO", {
       hour: "2-digit",
@@ -439,9 +509,17 @@ export default function KitchenPanel() {
         const status = String(order.status || "").toLowerCase();
         const deliveryStatus = String(order.delivery_status || "").toLowerCase();
         const deliveryType = normalizeKitchenDeliveryType(order);
+        if (
+          deliveryType === "delivery" &&
+          status === "complete" &&
+          deliveryStatus === "assigned"
+        ) {
+          return true;
+        }
         if (status === "dispatched") {
           return (
-            deliveryType === "delivery" && deliveryStatus === "available"
+            deliveryType === "delivery" &&
+            ["available", "assigned"].includes(deliveryStatus)
           );
         }
         if (
@@ -462,6 +540,10 @@ export default function KitchenPanel() {
           tableStatus !== "cerrada"
         );
       });
+      const courierNamesByOrderId = await loadAssignedCourierNames(
+        kitchenOrders,
+        profile.business_id,
+      );
       const productIds = [
         ...new Set(
           kitchenOrders.flatMap((order) =>
@@ -545,7 +627,12 @@ export default function KitchenPanel() {
       }
       initializedOrdersRef.current = true;
       const mappedOrders = kitchenOrders.map((order) =>
-        mapOrderToKitchen(order, optionPricesByProduct, unitsByProduct),
+        mapOrderToKitchen(
+          order,
+          optionPricesByProduct,
+          unitsByProduct,
+          courierNamesByOrderId.get(order.id) || "",
+        ),
       );
       setOrdenes(
         mappedOrders
@@ -1828,7 +1915,7 @@ export default function KitchenPanel() {
               ))}
             </div>
           )}
-          <div className="pointer-events-auto flex items-center gap-4 rounded-4xl bg-[#111]/95 px-2 py-2 shadow-2xl backdrop-blur-lg">
+          <div className="pointer-events-auto absolute right-0 flex items-center gap-4 rounded-4xl bg-[#111]/95 px-2 py-2 shadow-2xl backdrop-blur-lg md:static">
             <button
               type="button"
               onClick={toggleCompletedColumn}
@@ -1927,11 +2014,12 @@ const TicketCard = ({
   return (
     <motion.div
       layout="position"
-      layoutId={`kitchen-order-${orden.databaseId}`}
+      layoutId={`${
+        horizontal ? "kitchen-completed-order" : "kitchen-order"
+      }-${orden.databaseId}`}
       initial={horizontal ? { opacity: 0, x: 12, scale: 0.98 } : false}
       animate={{ opacity: 1, x: 0, scale: 1 }}
       exit={horizontal ? { opacity: 0, x: -12, scale: 0.98 } : undefined}
-      whileHover={horizontal ? { y: -2 } : undefined}
       whileTap={horizontal ? { scale: 0.99 } : undefined}
       transition={{
         layout: { type: "spring", stiffness: 500, damping: 40 },
@@ -2239,6 +2327,14 @@ const TicketCard = ({
               );
             })()}
           </div>
+
+          {orden.tipoEntrega === "delivery" &&
+            orden.deliveryStatus === "assigned" && (
+              <KitchenPickupCode
+                orderId={orden.databaseId}
+                courierName={orden.courierName}
+              />
+            )}
 
           {!flowLocked && (
             <div className="flex gap-2">

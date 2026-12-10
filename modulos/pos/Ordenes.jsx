@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { supabase } from "../../src/lib/supabaseClient";
+import { loadAssignedCourierNames } from "../../src/lib/assignedCourierNames";
 import { useAuth } from "../../src/components/AuthContext";
 import { useLocation, useNavigate } from "react-router-dom";
 import SubLoading from "./SubLoading";
@@ -558,10 +559,16 @@ const OrderCard = memo(
           {showPickupCode && (
             <div
               aria-live="polite"
-              className="mt-1 inline-flex min-h-8 max-w-full items-center gap-2 rounded-lg border border-amber-300/15 bg-amber-300/[0.04] px-2.5 py-1"
+              className="mt-1 inline-flex min-h-8 max-w-full flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-amber-300/15 bg-amber-300/[0.04] px-2.5 py-1"
             >
               <span className="text-[9px] font-semibold uppercase tracking-wide text-amber-100/80">
                 Código de recogida
+              </span>
+              <span className="text-[9px] text-amber-100/70">
+                Domiciliario:{" "}
+                <span className="font-semibold text-white">
+                  {orden.courierName || "No disponible"}
+                </span>
               </span>
               <span
                 aria-hidden="true"
@@ -1454,6 +1461,7 @@ const mapDatabaseOrderToUi = (order) => {
     status: normalizeStatus(order.status),
     databaseStatus: String(order.status || "pending").toLowerCase(),
     deliveryStatus: String(order.delivery_status || "").toLowerCase(),
+    courierName: order.courierName || "",
     kitchenExpiredAt: order.kitchen_expired_at || null,
     origen: "pos",
     cliente: order.customer_name || "Cliente",
@@ -1650,8 +1658,19 @@ const Ordenes = () => {
       );
 
       businessIdRef.current = profile.business_id;
+      const courierNamesByOrderId = await loadAssignedCourierNames(
+        data || [],
+        profile.business_id,
+      );
       const ordersWithUnits = await hydrateOrderItemUnits(data || []);
-      setOrders(ordersWithUnits.map(mapDatabaseOrderToUi));
+      setOrders(
+        ordersWithUnits.map((order) =>
+          mapDatabaseOrderToUi({
+            ...order,
+            courierName: courierNamesByOrderId.get(order.id) || "",
+          }),
+        ),
+      );
       setOrdersBusinessId(profile.business_id);
       setOrdersPage(0);
       setHasMoreOrders((data || []).length === 30);
@@ -1687,11 +1706,15 @@ const Ordenes = () => {
           table: "orders",
           filter: `business_id=eq.${ordersBusinessId}`,
         },
-        ({ new: updatedOrder }) => {
+        async ({ new: updatedOrder }) => {
           setLastUpdated(new Date());
           const databaseStatus = String(
             updatedOrder.status || "pending",
           ).toLowerCase();
+          const courierNamesByOrderId = await loadAssignedCourierNames(
+            [updatedOrder],
+            ordersBusinessId,
+          );
           setOrders((current) =>
             current.map((order) =>
               String(order.id) === String(updatedOrder.id)
@@ -1702,6 +1725,8 @@ const Ordenes = () => {
                     deliveryStatus: String(
                       updatedOrder.delivery_status || "",
                     ).toLowerCase(),
+                    courierName:
+                      courierNamesByOrderId.get(updatedOrder.id) || "",
                     kitchenExpiredAt: updatedOrder.kitchen_expired_at || null,
                   }
                 : order,
@@ -1755,9 +1780,18 @@ const Ordenes = () => {
         setLoadingMoreOrders(false);
         return;
       }
+      const courierNamesByOrderId = await loadAssignedCourierNames(
+        data || [],
+        businessIdRef.current,
+      );
       setOrders((current) => [
         ...current,
-        ...ordersWithUnits.map(mapDatabaseOrderToUi),
+        ...ordersWithUnits.map((order) =>
+          mapDatabaseOrderToUi({
+            ...order,
+            courierName: courierNamesByOrderId.get(order.id) || "",
+          }),
+        ),
       ]);
       setOrdersPage(nextPage);
       setHasMoreOrders((data || []).length === 30);
