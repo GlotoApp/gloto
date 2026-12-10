@@ -383,6 +383,7 @@ const statusLabel = {
   assigned: "Asignado",
   picked_up: "En camino",
   delivered: "Entregado",
+  expired: "Vencido",
 };
 
 const applicationStatus = {

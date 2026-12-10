@@ -12,6 +12,10 @@ import {
 } from "../../src/lib/orderPushNotifications";
 import { getBusinessPushPlanAccess } from "../../src/lib/pushPlanAccess";
 import { useAuth } from "../../src/components/AuthContext";
+import {
+  KITCHEN_DELIVERY_FILTERS_STORAGE_KEY,
+  loadKitchenDeliveryFilters,
+} from "../../src/lib/kitchenDeliveryFilters";
 
 const DEFAULT_POPUP_SETTINGS = {
   show_widget: true,
@@ -105,6 +109,9 @@ const Layout = () => {
   const { user } = useAuth();
   const [isSidebarPinned, setIsSidebarPinned] = useState(false);
   const [isSidebarHovered, setIsSidebarHovered] = useState(false);
+  const [kitchenDeliveryFilters, setKitchenDeliveryFilters] = useState(
+    loadKitchenDeliveryFilters,
+  );
   const [hasUnsavedPOSData, setHasUnsavedPOSData] = useState(false);
   const [colorMode, setColorMode] = useState("dark");
   const [inactiveTablesPrompt, setInactiveTablesPrompt] = useState([]);
@@ -159,6 +166,17 @@ const Layout = () => {
   useEffect(() => {
     popupSettingsRef.current = popupSettings;
   }, [popupSettings]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        KITCHEN_DELIVERY_FILTERS_STORAGE_KEY,
+        JSON.stringify(kitchenDeliveryFilters),
+      );
+    } catch (error) {
+      console.error("Error guardando filtros locales de cocina:", error);
+    }
+  }, [kitchenDeliveryFilters]);
 
   useEffect(() => {
     if (!user?.id) {
@@ -908,6 +926,7 @@ const Layout = () => {
       <div className="z-50 fixed top-0 left-0 h-screen transition-all duration-300">
         <Sidebar
           isExpanded={isSidebarExpanded}
+          kitchenDeliveryFilters={kitchenDeliveryFilters}
           overlayClassName={isPosRoute ? "lg:hidden" : ""}
           toggleSidebar={toggleSidebar}
           onMouseEnter={handleSidebarMouseEnter}
@@ -928,7 +947,14 @@ const Layout = () => {
       >
         {/* Aquí la animación protege TODAS las rutas hijas automáticamente */}
         <ReadyGate>
-          <Outlet context={{ isSidebarExpanded, setHasUnsavedPOSData }} />
+          <Outlet
+            context={{
+              isSidebarExpanded,
+              setHasUnsavedPOSData,
+              kitchenDeliveryFilters,
+              setKitchenDeliveryFilters,
+            }}
+          />
         </ReadyGate>
       </main>
 

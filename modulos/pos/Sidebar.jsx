@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import { supabase } from "../../src/lib/supabaseClient";
 import { getEnabledDeliveryMethods } from "../../src/lib/deliveryMethods";
+import { normalizeKitchenDeliveryType } from "../../src/lib/kitchenDeliveryFilters";
 import { useEmployeeAccess } from "../../src/components/EmployeeAccessContext";
 import { getEmployeePermissionForPath } from "../../src/lib/employeePermissions";
 import { useAuth } from "../../src/components/AuthContext";
@@ -39,6 +40,7 @@ const Sidebar = ({
   onMouseLeave,
   overlayClassName = "",
   hasUnsavedPOSData = false,
+  kitchenDeliveryFilters,
 }) => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -675,7 +677,7 @@ const Sidebar = ({
 
       const { data: orders, error } = await supabase
         .from("orders")
-        .select("id, status, order_type, table_status")
+        .select("id, status, order_type, table_status, metadata")
         .eq("business_id", profile.business_id)
         .eq("is_reservation", false)
         .in("status", ["pending", "confirmed"]);
@@ -704,7 +706,12 @@ const Sidebar = ({
         return !["clean", "limpia", "cerrada"].includes(tableStatus);
       });
 
-      const activeNewOrderIds = activeNewOrders.map((order) => order.id);
+      const activeNewOrderIds = activeNewOrders
+        .filter(
+          (order) =>
+            kitchenDeliveryFilters[normalizeKitchenDeliveryType(order)],
+        )
+        .map((order) => order.id);
       const isKitchenRoute = location.pathname === "/pos/cocina";
       if (isKitchenRoute) {
         activeNewOrderIds.forEach((id) =>
@@ -773,7 +780,7 @@ const Sidebar = ({
       if (refreshTimeout) window.clearTimeout(refreshTimeout);
       if (channel) supabase.removeChannel(channel);
     };
-  }, [location.pathname, user?.id]);
+  }, [kitchenDeliveryFilters, location.pathname, user?.id]);
 
   useEffect(() => {
     if (location.pathname !== "/pos/cocina" || !user?.id) return undefined;
@@ -791,7 +798,7 @@ const Sidebar = ({
 
       const { data: orders, error } = await supabase
         .from("orders")
-        .select("id, status, order_type, table_status")
+        .select("id, status, order_type, table_status, metadata")
         .eq("business_id", profile.business_id)
         .eq("is_reservation", false)
         .in("status", ["pending", "confirmed"]);
@@ -799,6 +806,9 @@ const Sidebar = ({
       if (!isMounted || error) return;
 
       (orders || []).forEach((order) => {
+        if (!kitchenDeliveryFilters[normalizeKitchenDeliveryType(order)]) {
+          return;
+        }
         if (String(order.order_type || "").toLowerCase() === "table") {
           const tableStatus = String(order.table_status || "")
             .trim()
@@ -819,7 +829,7 @@ const Sidebar = ({
     return () => {
       isMounted = false;
     };
-  }, [location.pathname, user?.id]);
+  }, [kitchenDeliveryFilters, location.pathname, user?.id]);
 
   const handleLogout = async () => {
     setShowLogoutConfirm(false);

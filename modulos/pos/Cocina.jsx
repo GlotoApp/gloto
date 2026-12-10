@@ -5,6 +5,7 @@ import {
   Flame,
   CheckCircle2,
   ArrowLeft,
+  ChevronLeft,
   ChevronRight,
   Monitor,
   Hash,
@@ -15,10 +16,11 @@ import {
   MoreVertical,
   ExternalLink,
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useOutletContext } from "react-router-dom";
 import { supabase } from "../../src/lib/supabaseClient";
 import { useAuth } from "../../src/components/AuthContext";
 import { getEnabledDeliveryMethods } from "../../src/lib/deliveryMethods";
+import { normalizeKitchenDeliveryType } from "../../src/lib/kitchenDeliveryFilters";
 import SubLoading from "./SubLoading";
 import {
   getKitchenOptionExtraPrice,
@@ -28,19 +30,6 @@ import {
   printKitchenComandas,
 } from "./KitchenComanda";
 import { printOrderInvoice } from "./OrderInvoice";
-
-const normalizeDeliveryType = (order) => {
-  const metadataMethod = order.metadata?.metodoEntrega;
-  const type = String(
-    metadataMethod || order.order_type || "pickup",
-  ).toLowerCase();
-
-  if (["delivery", "domicilio"].includes(type)) return "delivery";
-  if (["pickup", "recoger"].includes(type)) return "pickup";
-  if (["table", "mesa"].includes(type)) return "table";
-  if (["point", "punto", "en_punto", "in_point"].includes(type)) return "point";
-  return "table";
-};
 
 const normalizeKitchenStatus = (status) => {
   if (
@@ -55,6 +44,44 @@ const normalizeKitchenStatus = (status) => {
     return "listo";
   }
   return null;
+};
+
+const formatKitchenElapsedTime = (startedAt, currentTime) => {
+  const startedAtMs = new Date(startedAt).getTime();
+  if (!Number.isFinite(startedAtMs)) return "00:00";
+
+  const elapsedSeconds = Math.max(
+    0,
+    Math.floor((currentTime - startedAtMs) / 1000),
+  );
+  const totalMinutes = Math.floor(elapsedSeconds / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  const seconds = elapsedSeconds % 60;
+  const formatPart = (value) => String(value).padStart(2, "0");
+
+  return hours > 0
+    ? `${formatPart(hours)}:${formatPart(minutes)}:${formatPart(seconds)}`
+    : `${formatPart(totalMinutes)}:${formatPart(seconds)}`;
+};
+
+const KitchenStageTimer = ({ startedAt }) => {
+  const [currentTime, setCurrentTime] = useState(Date.now());
+
+  useEffect(() => {
+    const interval = setInterval(() => setCurrentTime(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, []);
+
+  return (
+    <span
+      title="Tiempo en la etapa actual"
+      className="inline-flex shrink-0 items-center gap-1 text-[10px] font-mono font-bold text-white/55"
+    >
+      <Clock size={11} />
+      {formatKitchenElapsedTime(startedAt, currentTime)}
+    </span>
+  );
 };
 
 const getOrderMetadata = (order) => {
@@ -80,7 +107,7 @@ const mapOrderToInvoice = (order) => {
     id: order.id,
     numeroFactura:
       order.order_number || `ORD-${String(order.id).slice(0, 8).toUpperCase()}`,
-    metodoEntrega: normalizeDeliveryType(order),
+    metodoEntrega: normalizeKitchenDeliveryType(order),
     horaIngreso: createdAt
       ? createdAt.toLocaleString("es-CO", {
           year: "numeric",
@@ -127,51 +154,76 @@ const mapOrderToKitchen = (
   order,
   optionPricesByProduct = {},
   unitsByProduct = {},
-) => ({
-  id: order.order_number || order.id,
-  databaseId: order.id,
-  cliente: order.customer_name || "Consumidor Final",
-  hora: new Date(order.created_at).toLocaleTimeString("es-CO", {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }),
-  mesa: order.mesa || order.punto || order.metadata?.puntoRetiro || "-",
-  minutos: Math.max(
-    0,
-    Math.floor((Date.now() - new Date(order.created_at).getTime()) / 60000),
-  ),
-  estado: normalizeKitchenStatus(
-    String(order.status || "pending").toLowerCase(),
-  ),
-  tipoEntrega: normalizeDeliveryType(order),
-  invoiceData: mapOrderToInvoice(order),
-  prioridad: "normal",
-  notasGenerales: order.notes || "",
-  items: (order.order_items || []).map((item) => ({
-    databaseId: item.id,
-    batchId: item.order_batch_id || "legacy",
-    batchSequence: Number(item.order_batches?.sequence_number || 0),
-    qty: Number(item.quantity) || 0,
-    unit:
-      item.unit_name && String(item.unit_name).trim().toUpperCase() !== "UNIDAD"
-        ? item.unit_name
-        : unitsByProduct[item.product_id] || item.unit_name || "UNIDAD",
-    delivered: Boolean(item.kitchen_dispatched),
-    name: item.product_name || item.name || "Producto",
-    cat: item.category || "",
-    nota: item.notes || "",
-    opciones: Array.isArray(item.options) ? item.options : [],
-    initPrice: Number(item.init_price ?? item.price ?? item.unit_price ?? 0),
-    price: Number(item.unit_price ?? item.price ?? item.init_price ?? 0),
-  })),
-});
+) => {
+  const databaseStatus = String(order.status || "pending").toLowerCase();
+  const tipoEntrega = normalizeKitchenDeliveryType(order);
+  const deliveryStatus = String(order.delivery_status || "").toLowerCase();
+  const courierDeliveryAvailable =
+    tipoEntrega === "delivery" &&
+    databaseStatus === "dispatched" &&
+    deliveryStatus === "available";
+  const estado =
+    normalizeKitchenStatus(databaseStatus) ||
+    (courierDeliveryAvailable ? "listo" : null);
+  const kitchenStatusStartedAt =
+    order.kitchen_status_started_at ||
+    (estado === "nuevos"
+      ? order.created_at
+      : estado === "preparando"
+        ? order.updated_at || order.created_at
+        : order.kitchen_completed_at || order.updated_at || order.created_at);
+
+  return {
+    id: order.order_number || order.id,
+    databaseId: order.id,
+    databaseStatus,
+    deliveryStatus,
+    cliente: order.customer_name || "Consumidor Final",
+    hora: new Date(order.created_at).toLocaleTimeString("es-CO", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    }),
+    mesa: order.mesa || order.punto || order.metadata?.puntoRetiro || "-",
+    minutos: Math.max(
+      0,
+      Math.floor((Date.now() - new Date(order.created_at).getTime()) / 60000),
+    ),
+    estado,
+    kitchenStatusStartedAt,
+    tipoEntrega,
+    invoiceData: mapOrderToInvoice(order),
+    prioridad: "normal",
+    notasGenerales: order.notes || "",
+    items: (order.order_items || []).map((item) => ({
+      databaseId: item.id,
+      batchId: item.order_batch_id || "legacy",
+      batchSequence: Number(item.order_batches?.sequence_number || 0),
+      qty: Number(item.quantity) || 0,
+      unit:
+        item.unit_name &&
+        String(item.unit_name).trim().toUpperCase() !== "UNIDAD"
+          ? item.unit_name
+          : unitsByProduct[item.product_id] || item.unit_name || "UNIDAD",
+      delivered: Boolean(item.kitchen_dispatched),
+      name: item.product_name || item.name || "Producto",
+      cat: item.category || "",
+      nota: item.notes || "",
+      opciones: Array.isArray(item.options) ? item.options : [],
+      initPrice: Number(item.init_price ?? item.price ?? item.unit_price ?? 0),
+      price: Number(item.unit_price ?? item.price ?? item.init_price ?? 0),
+    })),
+  };
+};
 
 export default function KitchenPanel() {
   const { user } = useAuth();
+  const {
+    kitchenDeliveryFilters: filtros,
+    setKitchenDeliveryFilters: setFiltros,
+  } = useOutletContext();
   const [activeTab, setActiveTab] = useState(0);
-  const [timeUpdate, setTimeUpdate] = useState(0);
   const [loadingOrders, setLoadingOrders] = useState(true);
   const [soundEnabled, setSoundEnabled] = useState(false);
   const [businessLogoUrl, setBusinessLogoUrl] = useState("");
@@ -185,6 +237,7 @@ export default function KitchenPanel() {
     getEnabledDeliveryMethods(),
   );
   const [soundModalOpen, setSoundModalOpen] = useState(false);
+  const [completedColumnVisible, setCompletedColumnVisible] = useState(false);
   const soundEnabledRef = useRef(false);
   const businessIdRef = useRef(null);
   const despachandoIds = useRef(new Set());
@@ -194,6 +247,8 @@ export default function KitchenPanel() {
   const recargaRealtimeRef = useRef(null);
   const ordenesLoadVersionRef = useRef(0);
   const optimisticStatusByOrderRef = useRef(new Map());
+  const completedNonDeliveryRowRef = useRef(null);
+  const completedDeliveryRowRef = useRef(null);
 
   const deliveryLabels = {
     table: { label: "Mesa", icon: "table_bar", color: "emerald" },
@@ -234,13 +289,6 @@ export default function KitchenPanel() {
       dot: "bg-violet-400",
     },
   };
-
-  const [filtros, setFiltros] = useState({
-    pickup: true,
-    point: true,
-    table: true,
-    delivery: true,
-  });
 
   const [ordenes, setOrdenes] = useState([]);
   const [pendingActionByOrder, setPendingActionByOrder] = useState({});
@@ -375,12 +423,33 @@ export default function KitchenPanel() {
         )
         .eq("business_id", profile.business_id)
         .eq("is_reservation", false)
-        .in("status", ["pending", "confirmed", "preparing", "complete"])
+        .in("status", [
+          "pending",
+          "confirmed",
+          "preparing",
+          "complete",
+          "dispatched",
+        ])
         .order("created_at", { ascending: true });
 
       if (error) throw error;
       if (loadVersion !== ordenesLoadVersionRef.current) return;
       const kitchenOrders = (data || []).filter((order) => {
+        if (order.kitchen_expired_at) return false;
+        const status = String(order.status || "").toLowerCase();
+        const deliveryStatus = String(order.delivery_status || "").toLowerCase();
+        const deliveryType = normalizeKitchenDeliveryType(order);
+        if (status === "dispatched") {
+          return (
+            deliveryType === "delivery" && deliveryStatus === "available"
+          );
+        }
+        if (
+          deliveryType === "delivery" &&
+          ["assigned", "picked_up", "delivered"].includes(deliveryStatus)
+        ) {
+          return false;
+        }
         if (order.order_type !== "table") return true;
         if (order.table_status === null || order.table_status === undefined) {
           return true;
@@ -497,7 +566,14 @@ export default function KitchenPanel() {
               optimisticStatus.pending ||
               loadVersion <= optimisticStatus.settledAfterVersion
             ) {
-              return { ...order, estado: optimisticStatus.estado };
+              return {
+                ...order,
+                estado: optimisticStatus.estado,
+                databaseStatus: optimisticStatus.databaseStatus,
+                kitchenStatusStartedAt:
+                  optimisticStatus.kitchenStatusStartedAt ||
+                  order.kitchenStatusStartedAt,
+              };
             }
 
             optimisticStatusByOrderRef.current.delete(order.databaseId);
@@ -582,7 +658,6 @@ export default function KitchenPanel() {
 
   useEffect(() => {
     const interval = setInterval(() => {
-      setTimeUpdate((t) => t + 1);
       setOrdenes((prevOrdenes) =>
         prevOrdenes.map((o) => ({
           ...o,
@@ -617,18 +692,26 @@ export default function KitchenPanel() {
 
     if (!databaseStatus) return;
 
+    const updatedAt = new Date().toISOString();
     setPendingActionByOrder((prev) => ({
       ...prev,
       [id]: direction,
     }));
     optimisticStatusByOrderRef.current.set(order.databaseId, {
       estado: nuevoEstado,
+      databaseStatus,
+      kitchenStatusStartedAt: updatedAt,
       pending: true,
     });
     setOrdenes((current) =>
       current.map((item) =>
         item.databaseId === order.databaseId
-          ? { ...item, estado: nuevoEstado }
+          ? {
+              ...item,
+              estado: nuevoEstado,
+              databaseStatus,
+              kitchenStatusStartedAt: updatedAt,
+            }
           : item,
       ),
     );
@@ -640,7 +723,7 @@ export default function KitchenPanel() {
         .from("orders")
         .update({
           status: databaseStatus,
-          updated_at: new Date().toISOString(),
+          updated_at: updatedAt,
         })
         .eq("id", order.databaseId)
         .select("id");
@@ -667,7 +750,12 @@ export default function KitchenPanel() {
       setOrdenes((current) =>
         current.map((item) =>
           item.databaseId === order.databaseId
-            ? { ...item, estado: order.estado }
+            ? {
+                ...item,
+                estado: order.estado,
+                databaseStatus: order.databaseStatus,
+                kitchenStatusStartedAt: order.kitchenStatusStartedAt,
+              }
             : item,
         ),
       );
@@ -682,6 +770,8 @@ export default function KitchenPanel() {
 
     optimisticStatusByOrderRef.current.set(order.databaseId, {
       estado: nuevoEstado,
+      databaseStatus,
+      kitchenStatusStartedAt: updatedAt,
       pending: false,
       settledAfterVersion: ordenesLoadVersionRef.current,
     });
@@ -741,7 +831,6 @@ export default function KitchenPanel() {
       setSelectionError("Espera a que terminen las acciones pendientes.");
       return;
     }
-
     try {
       printKitchenComandas(
         selectedOrders.map((order) => ({
@@ -795,6 +884,16 @@ export default function KitchenPanel() {
       setSelectionError("Espera a que terminen las acciones pendientes.");
       return;
     }
+    if (
+      selectedOrders.some(
+        (order) => order.estado === "listo" && order.tipoEntrega === "delivery",
+      )
+    ) {
+      setSelectionError(
+        "Los domicilios completados deben permanecer disponibles para los domiciliarios.",
+      );
+      return;
+    }
     if (selectedOrders.length === 0) {
       setSelectionError("Selecciona al menos una orden para mover.");
       return;
@@ -802,19 +901,27 @@ export default function KitchenPanel() {
 
     setMovingSelectedOrders(true);
     setSelectionError("");
+    const updatedAt = new Date().toISOString();
     const selectedIds = new Set(
       selectedOrders.map((order) => order.databaseId),
     );
     selectedOrders.forEach((order) => {
       optimisticStatusByOrderRef.current.set(order.databaseId, {
         estado: targetColumnId,
+        databaseStatus: targetStatus,
+        kitchenStatusStartedAt: updatedAt,
         pending: true,
       });
     });
     setOrdenes((current) =>
       current.map((order) =>
         selectedIds.has(order.databaseId)
-          ? { ...order, estado: targetColumnId }
+          ? {
+              ...order,
+              estado: targetColumnId,
+              databaseStatus: targetStatus,
+              kitchenStatusStartedAt: updatedAt,
+            }
           : order,
       ),
     );
@@ -824,7 +931,7 @@ export default function KitchenPanel() {
         .from("orders")
         .update({
           status: targetStatus,
-          updated_at: new Date().toISOString(),
+          updated_at: updatedAt,
         })
         .in(
           "id",
@@ -842,6 +949,8 @@ export default function KitchenPanel() {
         if (updatedIds.has(order.databaseId)) {
           optimisticStatusByOrderRef.current.set(order.databaseId, {
             estado: targetColumnId,
+            databaseStatus: targetStatus,
+            kitchenStatusStartedAt: updatedAt,
             pending: false,
             settledAfterVersion: ordenesLoadVersionRef.current,
           });
@@ -863,7 +972,12 @@ export default function KitchenPanel() {
               (selectedOrder) => selectedOrder.databaseId === order.databaseId,
             );
             return failedIds.has(order.databaseId)
-              ? { ...order, estado: failedOrder.estado }
+              ? {
+                  ...order,
+                  estado: failedOrder.estado,
+                  databaseStatus: failedOrder.databaseStatus,
+                  kitchenStatusStartedAt: failedOrder.kitchenStatusStartedAt,
+                }
               : order;
           }),
         );
@@ -887,7 +1001,13 @@ export default function KitchenPanel() {
             (selectedOrder) => selectedOrder.databaseId === order.databaseId,
           );
           return previousOrder
-            ? { ...order, estado: previousOrder.estado }
+            ? {
+                ...order,
+                estado: previousOrder.estado,
+                databaseStatus: previousOrder.databaseStatus,
+                kitchenStatusStartedAt:
+                  previousOrder.kitchenStatusStartedAt,
+              }
             : order;
         }),
       );
@@ -903,70 +1023,93 @@ export default function KitchenPanel() {
       return;
 
     const pendingItems = order.items.filter((item) => !item.delivered);
-    if (pendingItems.length === 0) return;
+    if (pendingItems.length === 0 && order.databaseStatus === "dispatched") {
+      return;
+    }
 
     despachandoIds.current.add(order.databaseId);
-    setOrdenes((prev) => prev.filter((item) => item.id !== id));
-
-    const { data: updatedItems, error: itemError } = await supabase
-      .from("order_items")
-      .update({ kitchen_dispatched: true })
-      .eq("order_id", order.databaseId)
-      .eq("kitchen_dispatched", false)
-      .select("id, kitchen_dispatched");
-
-    if (
-      itemError ||
-      !updatedItems ||
-      updatedItems.length !== pendingItems.length ||
-      updatedItems.some((item) => item.kitchen_dispatched !== true)
-    ) {
-      console.error(
-        "Error verificando despacho de items de cocina:",
-        itemError || updatedItems,
-      );
-      despachandoIds.current.delete(order.databaseId);
-      await cargarOrdenes();
-      return;
+    const isDelivery = order.tipoEntrega === "delivery";
+    if (!isDelivery) {
+      setOrdenes((prev) => prev.filter((item) => item.id !== id));
     }
 
-    const batchIds = [
-      ...new Set(
-        pendingItems
-          .map((item) => item.batchId)
-          .filter((batchId) => batchId && batchId !== "legacy"),
-      ),
-    ];
-    let batchError = null;
-    if (batchIds.length > 0) {
-      const result = await supabase
-        .from("order_batches")
-        .update({ dispatched_at: new Date().toISOString() })
-        .in("id", batchIds);
-      batchError = result.error;
+    let dispatchError = null;
+    try {
+      if (pendingItems.length > 0) {
+        const { data: updatedItems, error: itemError } = await supabase
+          .from("order_items")
+          .update({ kitchen_dispatched: true })
+          .eq("order_id", order.databaseId)
+          .eq("kitchen_dispatched", false)
+          .select("id, kitchen_dispatched");
+
+        if (
+          itemError ||
+          !updatedItems ||
+          updatedItems.length !== pendingItems.length ||
+          updatedItems.some((item) => item.kitchen_dispatched !== true)
+        ) {
+          throw (
+            itemError ||
+            new Error("No se confirmó el despacho de todos los productos.")
+          );
+        }
+      }
+
+      const batchItems = pendingItems.length > 0 ? pendingItems : order.items;
+      const batchIds = [
+        ...new Set(
+          batchItems
+            .map((item) => item.batchId)
+            .filter((batchId) => batchId && batchId !== "legacy"),
+        ),
+      ];
+      if (batchIds.length > 0) {
+        let batchUpdate = supabase
+          .from("order_batches")
+          .update({ dispatched_at: new Date().toISOString() })
+          .in("id", batchIds);
+        if (pendingItems.length === 0) {
+          batchUpdate = batchUpdate.is("dispatched_at", null);
+        }
+        const { error: batchError } = await batchUpdate;
+        if (batchError) throw batchError;
+      }
+
+      const { data: updatedOrders, error: orderError } = await supabase
+        .from("orders")
+        .update({
+          status: "dispatched",
+          ...(isDelivery ? { delivery_status: "available" } : {}),
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", order.databaseId)
+        .select("id");
+
+      if (orderError) throw orderError;
+      if (
+        !updatedOrders?.some(
+          (updatedOrder) => updatedOrder.id === order.databaseId,
+        )
+      ) {
+        throw new Error("No se confirmó el despacho de la orden.");
+      }
+
+      setSelectedOrderIds((current) => {
+        if (!current.has(order.databaseId)) return current;
+        const next = new Set(current);
+        next.delete(order.databaseId);
+        return next;
+      });
+    } catch (error) {
+      dispatchError = error;
+      console.error("Error despachando orden de cocina:", error);
+    } finally {
+      despachandoIds.current.delete(order.databaseId);
     }
 
-    if (batchError) {
-      console.error("Error cerrando comandas de cocina:", batchError);
-      despachandoIds.current.delete(order.databaseId);
+    if (dispatchError || isDelivery) {
       await cargarOrdenes();
-      return;
-    }
-
-    const { error: orderError } = await supabase
-      .from("orders")
-      .update({
-        status: "dispatched",
-        updated_at: new Date().toISOString(),
-      })
-      .eq("id", order?.databaseId);
-
-    if (orderError) {
-      console.error("Error despachando orden de cocina:", orderError);
-      despachandoIds.current.delete(order.databaseId);
-      await cargarOrdenes();
-    } else {
-      despachandoIds.current.delete(order.databaseId);
     }
   };
 
@@ -978,8 +1121,27 @@ export default function KitchenPanel() {
   };
 
   const ordenesFiltradasPorTipo = ordenes.filter((o) => {
-    return filtros[o.tipoEntrega] || false;
+    return (
+      enabledDeliveryMethods.includes(o.tipoEntrega) &&
+      Boolean(filtros[o.tipoEntrega])
+    );
   });
+  const activeCompletedNonDeliveryTypes = ["table", "pickup", "point"].filter(
+    (type) => enabledDeliveryMethods.includes(type) && filtros[type],
+  );
+  const completedNonDeliveryTitleParts = activeCompletedNonDeliveryTypes.map(
+    (type) => deliveryLabels[type].label,
+  );
+  const completedNonDeliveryTitle =
+    completedNonDeliveryTitleParts.length > 2
+      ? `${completedNonDeliveryTitleParts.slice(0, -1).join(", ")} y ${
+          completedNonDeliveryTitleParts[
+            completedNonDeliveryTitleParts.length - 1
+          ]
+        }`
+      : completedNonDeliveryTitleParts.join(" y ");
+  const showCompletedDeliveryGroup =
+    enabledDeliveryMethods.includes("delivery") && Boolean(filtros.delivery);
 
   const columnas = [
     {
@@ -1005,13 +1167,35 @@ export default function KitchenPanel() {
     },
   ];
 
+  const visibleColumnas = completedColumnVisible
+    ? columnas.filter((column) => column.id === "listo")
+    : columnas.filter((column) => column.id !== "listo");
   const cantidadPorEstado = (estado) =>
     ordenesFiltradasPorTipo.filter((orden) => orden.estado === estado).length;
+  const completedOrders = ordenesFiltradasPorTipo
+    .filter((order) => order.estado === "listo")
+    .sort((a, b) => b.minutos - a.minutos);
+  const completedNonDeliveryOrders = completedOrders.filter(
+    (order) => order.tipoEntrega !== "delivery",
+  );
+  const completedDeliveryOrders = completedOrders.filter(
+    (order) => order.tipoEntrega === "delivery",
+  );
+  const ordersForColumn = (columnId) =>
+    ordenesFiltradasPorTipo
+      .filter((order) => order.estado === columnId)
+      .sort((a, b) => b.minutos - a.minutos);
+  const selectableOrdersInColumn = (columnId) =>
+    ordenesFiltradasPorTipo.filter(
+      (order) =>
+        order.estado === columnId &&
+        !(columnId === "listo" && order.tipoEntrega === "delivery"),
+    );
 
   const seleccionarTodasEnColumna = (columnId) => {
-    const columnOrderIds = ordenesFiltradasPorTipo
-      .filter((order) => order.estado === columnId)
-      .map((order) => order.databaseId);
+    const columnOrderIds = selectableOrdersInColumn(columnId).map(
+      (order) => order.databaseId,
+    );
     const allSelected =
       columnOrderIds.length > 0 &&
       columnOrderIds.every((id) => selectedOrderIds.has(id));
@@ -1021,12 +1205,95 @@ export default function KitchenPanel() {
   };
 
   const todasEnColumnaSeleccionadas = (columnId) => {
-    const columnOrderIds = ordenesFiltradasPorTipo
-      .filter((order) => order.estado === columnId)
-      .map((order) => order.databaseId);
+    const columnOrderIds = selectableOrdersInColumn(columnId).map(
+      (order) => order.databaseId,
+    );
     return (
       columnOrderIds.length > 0 &&
       columnOrderIds.every((id) => selectedOrderIds.has(id))
+    );
+  };
+
+  const toggleCompletedColumn = () => {
+    if (completedColumnVisible) {
+      setCompletedColumnVisible(false);
+      setActiveTab((current) => Math.min(current, 1));
+    }
+    else {
+      setCompletedColumnVisible(true);
+    }
+  };
+
+  const desplazarFilaCompletados = (rowRef, direction) => {
+    const row = rowRef.current;
+    if (!row) return;
+
+    const rowLeft = row.getBoundingClientRect().left;
+    const cards = Array.from(row.children);
+    const nextCard =
+      direction > 0
+        ? cards.find(
+            (card) => card.getBoundingClientRect().left > rowLeft + 8,
+          )
+        : cards
+            .filter((card) => card.getBoundingClientRect().left < rowLeft - 8)
+            .pop();
+
+    if (!nextCard) return;
+
+    const targetLeft =
+      row.scrollLeft + nextCard.getBoundingClientRect().left - rowLeft;
+    row.scrollTo({ left: targetLeft, behavior: "smooth" });
+  };
+
+  const renderTicket = (order, columnId, horizontal = false) => {
+    const courierDelivery =
+      columnId === "listo" && order.tipoEntrega === "delivery";
+    return (
+      <TicketCard
+        key={order.databaseId}
+        orden={order}
+        invoiceData={order.invoiceData}
+        invoiceBusiness={invoiceBusiness}
+        labelData={deliveryLabels[order.tipoEntrega]}
+        businessLogoUrl={businessLogoUrl}
+        colorData={colorMap[deliveryLabels[order.tipoEntrega]?.color]}
+        pendingDirection={pendingActionByOrder[order.id] || null}
+        selectionMode={selectionColumn === columnId && !courierDelivery}
+        selected={selectedOrderIds.has(order.databaseId)}
+        onToggleSelection={() => alternarSeleccionOrden(order.databaseId)}
+        selectionDisabled={
+          movingSelectedOrders || Boolean(pendingActionByOrder[order.id])
+        }
+        actionsDisabled={
+          Boolean(selectionColumn) ||
+          movingSelectedOrders ||
+          Boolean(pendingActionByOrder[order.id])
+        }
+        flowLocked={courierDelivery}
+        onNext={() => {
+          const nextState =
+            columnId === "nuevos"
+              ? "preparando"
+              : columnId === "preparando"
+                ? "listo"
+                : null;
+          if (nextState && !pendingActionByOrder[order.id]) {
+            moverEstado(order.id, nextState);
+          } else if (!nextState && !pendingActionByOrder[order.id]) {
+            despacharOrden(order.id);
+          }
+        }}
+        onPrev={() => {
+          const previousState =
+            columnId === "preparando" ? "nuevos" : "preparando";
+          if (!pendingActionByOrder[order.id]) {
+            moverEstado(order.id, previousState);
+          }
+        }}
+        type={columnId}
+        horizontal={horizontal}
+      />
     );
   };
 
@@ -1063,10 +1330,10 @@ export default function KitchenPanel() {
             onClick={() => setSoundModalOpen(true)}
             title="Configurar alertas de sonido"
             aria-label={`Configurar sonido, actualmente ${soundEnabled ? "activado" : "desactivado"}`}
-            className={`group flex shrink-0 items-center gap-2 rounded-xl border px-1.5 py-1 md:px-2.5 md:py-1.5 transition-all duration-200 ${
+            className={`group flex shrink-0 items-center gap-2 rounded-xl px-1.5 py-1 md:px-2.5 md:py-1.5 transition-all duration-200 ${
               soundEnabled
-                ? "border-emerald-400/25 bg-emerald-500/10 text-emerald-200 shadow-[0_0_18px_rgba(16,185,129,0.08)] hover:border-emerald-300/40 hover:bg-emerald-500/15"
-                : "border-white/10 bg-white/[0.03] text-slate-400 hover:border-white/20 hover:bg-white/[0.07] hover:text-white"
+                ? "text-emerald-200 hover:text-emerald-100"
+                : "text-slate-400 hover:text-white"
             }`}
           >
             <span
@@ -1194,16 +1461,30 @@ export default function KitchenPanel() {
           </div>
         )}
         <LayoutGroup id="kitchen-order-columns">
-          <div
-            className={`flex h-full transition-all duration-700 ease-[cubic-bezier(0.23,1,0.32,1)] md:grid md:grid-cols-3 md:gap-px md:bg-white/5 ${
-              activeTab === 0
-                ? "translate-x-0"
-                : activeTab === 1
-                  ? "-translate-x-full md:translate-x-0"
-                  : "-translate-x-[200%] md:translate-x-0"
-            }`}
-          >
-            {columnas.map((col, idx) => (
+          <AnimatePresence initial={false} mode="sync">
+            <motion.div
+              key={completedColumnVisible ? "completed-orders" : "active-orders"}
+              initial={{ x: completedColumnVisible ? "100%" : "-100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: completedColumnVisible ? "100%" : "-100%" }}
+              transition={{
+                duration: 0.38,
+                ease: [0.23, 1, 0.32, 1],
+              }}
+              className="absolute inset-0"
+            >
+              <div
+                className={`flex h-full w-full md:grid ${
+                  completedColumnVisible
+                    ? "md:grid-cols-1"
+                    : `md:grid-cols-2 ${
+                        activeTab === 0
+                          ? "translate-x-0"
+                          : "-translate-x-full md:translate-x-0"
+                      }`
+                } md:gap-px md:bg-white/5 transition-transform duration-700 ease-[cubic-bezier(0.23,1,0.32,1)]`}
+              >
+                {visibleColumnas.map((col) => (
               <section
                 key={col.id}
                 className={`flex flex-col bg-[#080808] ${col.bgBase} w-full min-w-full md:min-w-0 min-h-0 overflow-hidden`}
@@ -1268,7 +1549,7 @@ export default function KitchenPanel() {
                                 type="button"
                                 role="menuitem"
                                 disabled={
-                                  cantidadPorEstado(col.id) === 0 ||
+                                  selectableOrdersInColumn(col.id).length === 0 ||
                                   movingSelectedOrders
                                 }
                                 onClick={() =>
@@ -1358,99 +1639,218 @@ export default function KitchenPanel() {
                   </div>
                 </div>
 
-                <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-32 md:pb-8 cocina-scrollbar">
-                  <AnimatePresence initial={false} mode="sync">
-                    {ordenesFiltradasPorTipo
-                      .filter((o) => o.estado === col.id)
-                      .sort((a, b) => b.minutos - a.minutos)
-                      .map((o) => (
-                        <TicketCard
-                          key={o.databaseId}
-                          orden={o}
-                          invoiceData={o.invoiceData}
-                          invoiceBusiness={invoiceBusiness}
-                          labelData={deliveryLabels[o.tipoEntrega]}
-                          businessLogoUrl={businessLogoUrl}
-                          colorData={
-                            colorMap[deliveryLabels[o.tipoEntrega]?.color]
-                          }
-                          pendingDirection={pendingActionByOrder[o.id] || null}
-                          selectionMode={selectionColumn === col.id}
-                          selected={selectedOrderIds.has(o.databaseId)}
-                          onToggleSelection={() =>
-                            alternarSeleccionOrden(o.databaseId)
-                          }
-                          selectionDisabled={
-                            movingSelectedOrders ||
-                            Boolean(pendingActionByOrder[o.id])
-                          }
-                          actionsDisabled={
-                            Boolean(selectionColumn) ||
-                            movingSelectedOrders ||
-                            Boolean(pendingActionByOrder[o.id])
-                          }
-                          onNext={() => {
-                            const nextState =
-                              col.id === "nuevos"
-                                ? "preparando"
-                                : col.id === "preparando"
-                                  ? "listo"
-                                  : null;
-                            if (nextState && !pendingActionByOrder[o.id]) {
-                              moverEstado(o.id, nextState);
-                            } else if (
-                              !nextState &&
-                              !pendingActionByOrder[o.id]
-                            ) {
-                              despacharOrden(o.id);
-                            }
-                          }}
-                          onPrev={() => {
-                            const prevState =
-                              col.id === "preparando" ? "nuevos" : "preparando";
-                            if (!pendingActionByOrder[o.id]) {
-                              moverEstado(o.id, prevState);
-                            }
-                          }}
-                          type={col.id}
-                        />
-                      ))}
-                    {cantidadPorEstado(col.id) === 0 && (
-                      <p className="relative z-50 pointer-events-none pt-16 text-center text-xl font-semibold text-white/15 upercase tracking-wide">
-                        vacío
-                      </p>
-                    )}
-                  </AnimatePresence>
+                <div className="flex-1 @container overflow-y-auto p-4 space-y-4 pb-32 md:pb-8 cocina-scrollbar">
+                  {col.id === "listo" ? (
+                    <>
+                      {activeCompletedNonDeliveryTypes.length > 0 && (
+                        <section className="flex min-h-[220px] flex-col space-y-3">
+                          <div className="flex min-h-8 items-center justify-between gap-2">
+                            <h3 className="min-w-0 flex-1 px-1 text-left text-[10px] font-black uppercase tracking-[0.16em] text-emerald-200/70">
+                              {completedNonDeliveryTitle}
+                            </h3>
+                            {completedNonDeliveryOrders.length > 1 && (
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  aria-label="Órdenes anteriores"
+                                  title="Órdenes anteriores"
+                                  onClick={() =>
+                                    desplazarFilaCompletados(
+                                      completedNonDeliveryRowRef,
+                                      -1,
+                                    )
+                                  }
+                                  className="group flex h-7 w-7 items-center justify-center rounded-lg text-emerald-200/55 transition-all duration-200 hover:bg-emerald-500/10 hover:text-emerald-100 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/40 motion-reduce:transition-none"
+                                >
+                                  <ChevronLeft
+                                    size={14}
+                                    className="transition-transform duration-200 group-hover:-translate-x-0.5 group-active:-translate-x-1"
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Órdenes siguientes"
+                                  title="Órdenes siguientes"
+                                  onClick={() =>
+                                    desplazarFilaCompletados(
+                                      completedNonDeliveryRowRef,
+                                      1,
+                                    )
+                                  }
+                                  className="group flex h-7 w-7 items-center justify-center rounded-lg text-emerald-200/55 transition-all duration-200 hover:bg-emerald-500/10 hover:text-emerald-100 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/40 motion-reduce:transition-none"
+                                >
+                                  <ChevronRight
+                                    size={14}
+                                    className="transition-transform duration-200 group-hover:translate-x-0.5 group-active:translate-x-1"
+                                  />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {completedNonDeliveryOrders.length > 0 ? (
+                            <div
+                              ref={completedNonDeliveryRowRef}
+                              className="flex snap-x snap-mandatory gap-4 overflow-x-auto overflow-y-hidden pb-3 cocina-scrollbar"
+                            >
+                              <AnimatePresence initial={false} mode="sync">
+                                {completedNonDeliveryOrders.map((order) =>
+                                  renderTicket(order, col.id, true),
+                                )}
+                              </AnimatePresence>
+                            </div>
+                          ) : (
+                            <p className="relative z-50 flex flex-1 items-center justify-center text-center text-xl font-semibold text-white/15 uppercase tracking-wide">
+                              vacío
+                            </p>
+                          )}
+                        </section>
+                      )}
+                      {showCompletedDeliveryGroup && (
+                        <section
+                          className={`flex min-h-[220px] flex-col space-y-3 ${
+                            activeCompletedNonDeliveryTypes.length > 0
+                              ? "mt-6 border-t border-fuchsia-400/15 pt-5"
+                              : ""
+                          }`}
+                        >
+                          <div className="flex min-h-8 items-center justify-between gap-2">
+                            <h3 className="min-w-0 flex-1 px-1 text-left text-[10px] font-black uppercase tracking-[0.16em] text-fuchsia-200/70">
+                              Domicilios disponibles
+                            </h3>
+                            {completedDeliveryOrders.length > 1 && (
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                <button
+                                  type="button"
+                                  aria-label="Domicilios anteriores"
+                                  title="Domicilios anteriores"
+                                  onClick={() =>
+                                    desplazarFilaCompletados(
+                                      completedDeliveryRowRef,
+                                      -1,
+                                    )
+                                  }
+                                  className="group flex h-7 w-7 items-center justify-center rounded-lg text-fuchsia-200/55 transition-all duration-200 hover:bg-fuchsia-500/10 hover:text-fuchsia-100 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400/40 motion-reduce:transition-none"
+                                >
+                                  <ChevronLeft
+                                    size={14}
+                                    className="transition-transform duration-200 group-hover:-translate-x-0.5 group-active:-translate-x-1"
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Domicilios siguientes"
+                                  title="Domicilios siguientes"
+                                  onClick={() =>
+                                    desplazarFilaCompletados(
+                                      completedDeliveryRowRef,
+                                      1,
+                                    )
+                                  }
+                                  className="group flex h-7 w-7 items-center justify-center rounded-lg text-fuchsia-200/55 transition-all duration-200 hover:bg-fuchsia-500/10 hover:text-fuchsia-100 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fuchsia-400/40 motion-reduce:transition-none"
+                                >
+                                  <ChevronRight
+                                    size={14}
+                                    className="transition-transform duration-200 group-hover:translate-x-0.5 group-active:translate-x-1"
+                                  />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                          {completedDeliveryOrders.length > 0 ? (
+                            <div
+                              ref={completedDeliveryRowRef}
+                              className="flex snap-x snap-mandatory gap-4 overflow-x-auto overflow-y-hidden pb-3 cocina-scrollbar"
+                            >
+                              <AnimatePresence initial={false} mode="sync">
+                                {completedDeliveryOrders.map((order) =>
+                                  renderTicket(order, col.id, true),
+                                )}
+                              </AnimatePresence>
+                            </div>
+                          ) : (
+                            <p className="relative z-50 flex flex-1 items-center justify-center text-center text-xl font-semibold text-white/15 uppercase tracking-wide">
+                              vacío
+                            </p>
+                          )}
+                        </section>
+                      )}
+                      {activeCompletedNonDeliveryTypes.length === 0 &&
+                        !showCompletedDeliveryGroup && (
+                          <p className="py-3 text-center text-xs text-white/25">
+                            Activa un filtro para ver pedidos completados
+                          </p>
+                        )}
+                    </>
+                  ) : ordersForColumn(col.id).length > 0 ? (
+                    <div className="grid grid-cols-1 gap-4 @lg:grid-cols-2">
+                      <AnimatePresence initial={false} mode="sync">
+                        {ordersForColumn(col.id).map((order) =>
+                          renderTicket(order, col.id),
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  ) : (
+                    <p className="relative z-50 pointer-events-none pt-16 text-center text-xl font-semibold text-white/15 uppercase tracking-wide">
+                      vacío
+                    </p>
+                  )}
                 </div>
               </section>
             ))}
-          </div>
+              </div>
+            </motion.div>
+          </AnimatePresence>
         </LayoutGroup>
 
-        {/* Tab bar flotante en móvil - Centrado en el área de contenido */}
-        <div className="fixed left-20 right-0 bottom-0 z-20 md:hidden flex items-end justify-center p-4 pb-6 pointer-events-none">
-          <div className="flex items-center gap-4 bg-[#111]/95 backdrop-blur-lg  rounded-4xl px-2 py-2 shadow-2xl pointer-events-auto">
-            {columnas.map((col, idx) => (
-              <button
-                key={col.id}
-                onClick={() => setActiveTab(idx)}
-                className={`relative p-2.5 rounded-3xl transition-all duration-200 ${
-                  activeTab === idx
-                    ? "bg-primary-container/20 text-primary-container"
-                    : "text-slate-600 hover:text-slate-400"
-                }`}
-              >
-                {cantidadPorEstado(col.id) > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-red-600 text-[10px] font-black leading-5 text-white text-center shadow-lg shadow-red-950/50">
-                    {cantidadPorEstado(col.id)}
-                  </span>
-                )}
-                <col.icon
-                  size={20}
-                  strokeWidth={activeTab === idx ? 2.5 : 1.8}
-                />
-              </button>
-            ))}
+        <div className="pointer-events-none fixed bottom-6 left-20 right-4 z-30 flex items-center justify-center gap-4 md:right-8 md:justify-end">
+          {!completedColumnVisible && (
+            <div className="pointer-events-auto flex items-center gap-4 rounded-4xl bg-[#111]/95 px-2 py-2 shadow-2xl backdrop-blur-lg md:hidden">
+              {visibleColumnas.map((col, idx) => (
+                <button
+                  key={col.id}
+                  onClick={() => setActiveTab(idx)}
+                  className={`relative p-2.5 rounded-3xl transition-all duration-200 ${
+                    activeTab === idx
+                      ? "bg-primary-container/20 text-primary-container"
+                      : "text-slate-600 hover:text-slate-400"
+                  }`}
+                >
+                  {cantidadPorEstado(col.id) > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-red-600 text-[10px] font-black leading-5 text-white text-center shadow-lg shadow-red-950/50">
+                      {cantidadPorEstado(col.id)}
+                    </span>
+                  )}
+                  <col.icon
+                    size={20}
+                    strokeWidth={activeTab === idx ? 2.5 : 1.8}
+                  />
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="pointer-events-auto flex items-center gap-4 rounded-4xl bg-[#111]/95 px-2 py-2 shadow-2xl backdrop-blur-lg">
+            <button
+              type="button"
+              onClick={toggleCompletedColumn}
+              aria-expanded={completedColumnVisible}
+              aria-label={
+                completedColumnVisible
+                  ? "Volver a Cocina"
+                  : `Ver pedidos completados (${cantidadPorEstado("listo")})`
+              }
+              className="relative flex items-center gap-2 rounded-3xl p-2.5 text-slate-400 transition-all duration-200 hover:bg-white/[0.06] hover:text-white"
+            >
+              {completedColumnVisible ? (
+                <ArrowLeft size={20} strokeWidth={2.5} />
+              ) : (
+                <CheckCircle2 size={20} strokeWidth={2.5} />
+              )}
+              {cantidadPorEstado("listo") > 0 && (
+                <span className="absolute -right-1 -top-1 min-w-5 h-5 rounded-full bg-red-600 px-1 text-center text-[10px] font-black leading-5 text-white shadow-lg shadow-red-950/50">
+                  {cantidadPorEstado("listo")}
+                </span>
+              )}
+            </button>
           </div>
         </div>
       </main>
@@ -1473,10 +1873,12 @@ const TicketCard = ({
   onToggleSelection,
   selectionDisabled = false,
   actionsDisabled = false,
+  flowLocked = false,
   onNext,
   onPrev,
   type,
   pendingDirection = null,
+  horizontal = false,
 }) => {
   const navigate = useNavigate();
   const [orderMenuOpen, setOrderMenuOpen] = useState(false);
@@ -1526,10 +1928,23 @@ const TicketCard = ({
     <motion.div
       layout="position"
       layoutId={`kitchen-order-${orden.databaseId}`}
+      initial={horizontal ? { opacity: 0, x: 12, scale: 0.98 } : false}
+      animate={{ opacity: 1, x: 0, scale: 1 }}
+      exit={horizontal ? { opacity: 0, x: -12, scale: 0.98 } : undefined}
+      whileHover={horizontal ? { y: -2 } : undefined}
+      whileTap={horizontal ? { scale: 0.99 } : undefined}
       transition={{
         layout: { type: "spring", stiffness: 500, damping: 40 },
+        opacity: { duration: 0.2 },
+        x: { duration: 0.24 },
+        scale: { duration: 0.2 },
+        y: { duration: 0.16 },
       }}
-      className={`relative pt-6 ${orderMenuOpen ? "z-40" : ""}`}
+      className={`relative pt-6 ${
+        horizontal
+          ? "w-[min(85vw,360px)] min-w-[260px] shrink-0 snap-start"
+          : ""
+      } ${orderMenuOpen ? "z-40" : ""}`}
     >
       <span
         className={`absolute left-4 top-0 z-10 inline-flex max-w-[65%] items-center truncate rounded-t-lg border border-b-0 px-3 py-1 text-[10px] font-bold uppercase tracking-wide ${
@@ -1551,9 +1966,12 @@ const TicketCard = ({
               <h3 className="truncate text-sm font-bold leading-tight text-white/90">
                 {orden.cliente}
               </h3>
-              <p className="truncate text-[10px] font-mono font-medium text-white/45">
-                #{orden.id}
-              </p>
+              <div className="flex items-center justify-between gap-2">
+                <p className="truncate text-[10px] font-mono font-medium text-white/45">
+                  #{orden.id}
+                </p>
+                <KitchenStageTimer startedAt={orden.kitchenStatusStartedAt} />
+              </div>
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5 self-center">
@@ -1645,14 +2063,17 @@ const TicketCard = ({
             {(() => {
               const renderItem = (item, quantity, key, delivered = false) => {
                 const initialPrice = Number(item.initPrice ?? item.price ?? 0);
+                const isDispatched = delivered && !flowLocked;
 
                 return (
                   <div
                     key={key}
                     className={`w-full text-left flex items-start gap-3 rounded-xl px-2.5 py-2 ${
-                      delivered
+                      isDispatched
                         ? "bg-white/[0.03] opacity-60"
-                        : "bg-sky-500/[0.08] border border-sky-400/20"
+                        : flowLocked
+                          ? ""
+                          : "bg-sky-500/[0.08] border border-sky-400/20"
                     }`}
                   >
                     <div className="flex-1 min-w-0">
@@ -1661,7 +2082,7 @@ const TicketCard = ({
                           <span className="flex flex-col items-center leading-none">
                             <span
                               className={`text-3xl font-black font-mono ${
-                                delivered
+                                isDispatched
                                   ? "text-white/55 line-through"
                                   : "text-white"
                               }`}
@@ -1670,7 +2091,7 @@ const TicketCard = ({
                             </span>
                             <span
                               className={`mt-0.5 text-[9px] font-bold uppercase tracking-wide ${
-                                delivered ? "text-white/40" : "text-slate-400"
+                                isDispatched ? "text-white/40" : "text-slate-400"
                               }`}
                             >
                               {item.unit || "UNIDAD"}
@@ -1678,7 +2099,7 @@ const TicketCard = ({
                           </span>
                           <p
                             className={`text-sm font-bold uppercase truncate ${
-                              delivered
+                              isDispatched
                                 ? "text-white/55 line-through decoration-white/80 decoration-2"
                                 : "text-white"
                             }`}
@@ -1690,9 +2111,11 @@ const TicketCard = ({
                         {initialPrice !== undefined && (
                           <span
                             className={`text-base font-black font-mono tracking-tight px-1.5 py-0.5 flex-shrink-0 ${
-                              delivered
+                              isDispatched
                                 ? "text-white/45 line-through"
-                                : "text-sky-200"
+                                : flowLocked
+                                  ? "text-emerald-200"
+                                  : "text-sky-200"
                             }`}
                           >
                             {new Intl.NumberFormat("es-CO", {
@@ -1709,7 +2132,7 @@ const TicketCard = ({
                               <p
                                 key={`${key}-opcion-${optionIndex}`}
                                 className={`text-[14px] leading-5 font-mono ${
-                                  delivered
+                                  isDispatched
                                     ? "text-sky-300/45 line-through"
                                     : "text-sky-300/90"
                                 }`}
@@ -1753,7 +2176,7 @@ const TicketCard = ({
                       {item.nota && (
                         <p
                           className={`text-[16px] font-mono mt-0.5 pl-5 ${
-                            delivered
+                            isDispatched
                               ? "text-yellow-300/45 line-through"
                               : "text-yellow-300/90"
                           }`}
@@ -1783,12 +2206,12 @@ const TicketCard = ({
               return (
                 <>
                   {batches.map((batch, batchIndex) => {
-                    const deliveredItems = batch.items.filter(
-                      (item) => item.delivered,
-                    );
-                    const pendingItems = batch.items.filter(
-                      (item) => !item.delivered,
-                    );
+                    const deliveredItems = flowLocked
+                      ? []
+                      : batch.items.filter((item) => item.delivered);
+                    const pendingItems = flowLocked
+                      ? batch.items
+                      : batch.items.filter((item) => !item.delivered);
                     return (
                       <div
                         key={`batch-${batchIndex}`}
@@ -1817,58 +2240,59 @@ const TicketCard = ({
             })()}
           </div>
 
-          {/* Acciones de Flujo */}
-          <div className="flex gap-2">
-            {type !== "nuevos" && (
-              <button
-                onClick={onPrev}
-                disabled={isBackwardLoading || actionsDisabled}
-                className={`p-3 rounded-xl  transition-colors ${
-                  isBackwardLoading || actionsDisabled
-                    ? "text-slate-500 cursor-not-allowed"
-                    : "hover:bg-white/10 text-slate-500 border-white/5"
-                }`}
-              >
-                <span
-                  className={`inline-flex ${
-                    isBackwardLoading
-                      ? "animate-[spin_0.8s_linear_infinite_reverse]"
-                      : ""
+          {!flowLocked && (
+            <div className="flex gap-2">
+              {type !== "nuevos" && (
+                <button
+                  onClick={onPrev}
+                  disabled={isBackwardLoading || actionsDisabled}
+                  className={`p-3 rounded-xl transition-colors ${
+                    isBackwardLoading || actionsDisabled
+                      ? "text-slate-500 cursor-not-allowed"
+                      : "hover:bg-white/10 text-slate-500 border-white/5"
                   }`}
                 >
-                  <ArrowLeft size={16} />
-                </span>
-              </button>
-            )}
-            <button
-              onClick={onNext}
-              disabled={isForwardLoading || actionsDisabled}
-              className={`flex-1 py-3.5 rounded-xl font-black uppercase text-[10px] tracking-[0.1em] flex items-center justify-center gap-2 transition-all ${
-                isForwardLoading || actionsDisabled
-                  ? "bg-white/[0.08] text-white/45 cursor-not-allowed"
-                  : type === "nuevos"
-                    ? "bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-500/10"
-                    : type === "preparando"
-                      ? "bg-orange-600 hover:bg-orange-500"
-                      : "bg-emerald-600 hover:bg-emerald-500"
-              }`}
-            >
-              {isForwardLoading ? (
-                <span className="inline-flex h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white" />
-              ) : (
-                <>
-                  <span>
-                    {type === "nuevos"
-                      ? "INICIAR"
-                      : type === "preparando"
-                        ? "LISTO"
-                        : "DESPACHAR"}
+                  <span
+                    className={`inline-flex ${
+                      isBackwardLoading
+                        ? "animate-[spin_0.8s_linear_infinite_reverse]"
+                        : ""
+                    }`}
+                  >
+                    <ArrowLeft size={16} />
                   </span>
-                  <ChevronRight size={14} strokeWidth={3} />
-                </>
+                </button>
               )}
-            </button>
-          </div>
+              <button
+                onClick={onNext}
+                disabled={isForwardLoading || actionsDisabled}
+                className={`flex-1 py-3.5 rounded-xl font-black uppercase text-[10px] tracking-[0.1em] flex items-center justify-center gap-2 transition-all ${
+                  isForwardLoading || actionsDisabled
+                    ? "bg-white/[0.08] text-white/45 cursor-not-allowed"
+                    : type === "nuevos"
+                      ? "bg-blue-600 hover:bg-blue-500 shadow-lg shadow-blue-500/10"
+                      : type === "preparando"
+                        ? "bg-orange-600 hover:bg-orange-500"
+                        : "bg-emerald-600 hover:bg-emerald-500"
+                }`}
+              >
+                {isForwardLoading ? (
+                  <span className="inline-flex h-4 w-4 animate-spin rounded-full border-2 border-white/20 border-t-white" />
+                ) : (
+                  <>
+                    <span>
+                      {type === "nuevos"
+                        ? "INICIAR"
+                        : type === "preparando"
+                          ? "LISTO"
+                          : "DESPACHAR"}
+                    </span>
+                    <ChevronRight size={14} strokeWidth={3} />
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </motion.div>

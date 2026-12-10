@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Globe,
   MessageSquare,
+  MessageCircle,
   Smartphone,
   Monitor,
   Trash2,
@@ -74,36 +75,37 @@ const DELIVERY_STATUS_LABELS = {
   assigned: "Asignado",
   picked_up: "En camino",
   delivered: "Entregado",
+  expired: "Vencido",
 };
+
+const normalizeCustomerWhatsappNumber = (phone) => {
+  const digits = String(phone ?? "").replace(/\D/g, "");
+  if (!digits || /^2{7}$/.test(digits) || /^(\d)\1+$/.test(digits)) return "";
+
+  const isColombianNationalNumber = (value) =>
+    /^(3\d{9}|60\d{8})$/.test(value);
+  if (digits.length === 10 && isColombianNationalNumber(digits)) {
+    return `57${digits}`;
+  }
+  if (digits.startsWith("57") && digits.length === 12) {
+    return isColombianNationalNumber(digits.slice(2)) ? digits : "";
+  }
+  if (digits.length >= 11 && digits.length <= 15 && !digits.startsWith("0")) {
+    return digits;
+  }
+  return "";
+};
+
+const isConsumerFinal = (name) =>
+String(name ?? "")
+  .normalize("NFD")
+  .replace(/[\u0300-\u036f]/g, "")
+  .trim()
+  .toLocaleLowerCase("es-CO") === "consumidor final";
 
 const isDeliveryLockedInPos = (orden) =>
   orden.metodoEntrega === "domicilio" &&
   ["assigned", "picked_up", "delivered"].includes(orden.deliveryStatus);
-
-const DELIVERY_STATUS_STYLES = {
-  available: "bg-neutral-500/20 text-neutral-300",
-  assigned: "bg-violet-500/20 text-violet-300",
-  picked_up: "bg-sky-500/20 text-sky-300",
-  delivered: "bg-emerald-500/20 text-emerald-300",
-};
-
-const ORDER_STATUS_OPTIONS = [
-  { value: "pending", label: "Pendiente" },
-  { value: "confirmed", label: "Confirmado" },
-  { value: "preparing", label: "Preparando" },
-  { value: "ready", label: "Listo" },
-  { value: "dispatched", label: "Despachado" },
-  { value: "delivered", label: "Entregado" },
-  { value: "cancelled", label: "Cancelado" },
-];
-
-const DELIVERY_STATUS_OPTIONS = Object.entries(DELIVERY_STATUS_LABELS).map(
-  ([value, label]) => ({
-    value: `delivery_${value}`,
-    databaseValue: value,
-    label,
-  }),
-);
 
 const PERIODOS_FECHA = [
   { id: "hoy", label: "Hoy" },
@@ -324,130 +326,6 @@ const formatDateTime = (value) => {
   });
 };
 
-const OrderStatusSelect = memo(
-  ({
-    orden,
-    publicCourierEnabled,
-    showDeliveryStatus,
-    statusClass,
-    onStatusChange,
-    onStatusBlocked,
-  }) => {
-    const [updating, setUpdating] = useState(false);
-    const useDeliveryValue =
-      orden.metodoEntrega === "domicilio" &&
-      publicCourierEnabled &&
-      orden.status === "despachado" &&
-      Boolean(orden.deliveryStatus);
-    const rawValue = useDeliveryValue
-      ? orden.deliveryStatus
-      : orden.databaseStatus || orden.status;
-    const normalizedOrderValue =
-      {
-        listo: "ready",
-        complete: "ready",
-        completed: "ready",
-        despachado: "dispatched",
-        preparado: "preparing",
-        preparando: "preparing",
-        pendiente: "pending",
-        confirmado: "confirmed",
-        entregado: "delivered",
-        cancelado: "cancelled",
-      }[String(rawValue || "").toLowerCase()] ||
-      String(rawValue || "").toLowerCase();
-    const value = useDeliveryValue
-      ? `delivery_${rawValue}`
-      : normalizedOrderValue;
-    const isDeliveryOrder = orden.metodoEntrega === "domicilio";
-    const showDeliveryOptions = isDeliveryOrder && publicCourierEnabled;
-    const options = showDeliveryOptions
-      ? [...ORDER_STATUS_OPTIONS, ...DELIVERY_STATUS_OPTIONS]
-      : ORDER_STATUS_OPTIONS;
-
-    const handleChange = async (event) => {
-      const nextValue = event.target.value;
-      if (!nextValue || nextValue === value) return;
-      if (isDeliveryLockedInPos(orden)) {
-        onStatusBlocked(orden);
-        return;
-      }
-
-      setUpdating(true);
-      try {
-        const deliveryOption = DELIVERY_STATUS_OPTIONS.find(
-          (option) => option.value === nextValue,
-        );
-        await onStatusChange(
-          orden,
-          deliveryOption ? "delivery" : "order",
-          deliveryOption ? deliveryOption.databaseValue : nextValue,
-        );
-      } catch (error) {
-        console.error("Error cambiando el estado de la orden:", error);
-        alert(error?.message || "No se pudo cambiar el estado de la orden.");
-      } finally {
-        setUpdating(false);
-      }
-    };
-
-    return (
-      <div className="relative shrink-0">
-        <select
-          value={
-            options.some((option) => option.value === value)
-              ? value
-              : options[0].value
-          }
-          disabled={updating}
-          onClick={(event) => event.stopPropagation()}
-          onPointerDown={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
-          onChange={handleChange}
-          aria-label={
-            showDeliveryStatus ? "Estado de la entrega" : "Estado de la orden"
-          }
-          className={`h-[21px] w-[100px] cursor-pointer appearance-none rounded-full border border-white/10 py-0 pl-2 pr-5 text-[10px] font-black uppercase shadow-sm outline-none transition-colors hover:border-white/20 focus:border-violet-400/60 focus:ring-2 focus:ring-violet-400/20 disabled:cursor-wait disabled:opacity-60 ${statusClass}`}
-        >
-          <optgroup label="Estado de la orden">
-            {ORDER_STATUS_OPTIONS.map((option) => (
-              <option
-                key={option.value}
-                value={option.value}
-                disabled={isDeliveryOrder && option.value === "delivered"}
-                className="bg-neutral-900 text-white"
-              >
-                {option.label}
-              </option>
-            ))}
-          </optgroup>
-          {showDeliveryOptions && (
-            <optgroup label="Estado de domicilio">
-              {DELIVERY_STATUS_OPTIONS.map((option) => (
-                <option
-                  key={option.value}
-                  value={option.value}
-                  disabled={["picked_up", "delivered"].includes(
-                    option.databaseValue,
-                  )}
-                  className="bg-neutral-900 text-white"
-                >
-                  {option.label}
-                </option>
-              ))}
-            </optgroup>
-          )}
-        </select>
-        <ChevronDown
-          aria-hidden="true"
-          size={11}
-          className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 opacity-70"
-        />
-      </div>
-    );
-  },
-);
-
 const OrderCard = memo(
   ({
     orden,
@@ -460,10 +338,7 @@ const OrderCard = memo(
     onShareTracking,
     onEdit,
     onOpenMap,
-    onStatusChange,
-    onStatusBlocked,
     canDelete,
-    publicCourierEnabled,
     autoOpen = false,
   }) => {
     const [isOpen, setIsOpen] = useState(autoOpen);
@@ -554,25 +429,9 @@ const OrderCard = memo(
     };
     const config = ORIGEN_CONFIG[orden.origen || "pos"];
     const Icon = config.icon;
-    const showDeliveryStatus =
-      publicCourierEnabled &&
-      orden.metodoEntrega === "domicilio" &&
-      orden.status === "despachado" &&
-      Boolean(orden.deliveryStatus);
-    const statusLabel = showDeliveryStatus
-      ? DELIVERY_STATUS_LABELS[orden.deliveryStatus] || orden.deliveryStatus
-      : orden.status;
-    const formattedStatusLabel = statusLabel
-      ? `${statusLabel.charAt(0).toLocaleUpperCase("es-CO")}${statusLabel.slice(1)}`
-      : statusLabel;
-    const statusClass = showDeliveryStatus
-      ? DELIVERY_STATUS_STYLES[orden.deliveryStatus] ||
-        "bg-neutral-500/20 text-neutral-300"
-      : orden.status === "listo"
-        ? "bg-emerald-500/20 text-emerald-400"
-        : orden.status === "preparando"
-          ? "bg-amber-500/20 text-amber-400"
-          : "bg-neutral-500/20 text-neutral-400";
+    const whatsappNumber = isConsumerFinal(orden.cliente)
+      ? ""
+      : normalizeCustomerWhatsappNumber(orden.telefono);
     const showPickupCode =
       orden.metodoEntrega === "domicilio" &&
       orden.deliveryStatus === "assigned";
@@ -615,19 +474,32 @@ const OrderCard = memo(
               </p>
             </div>
             <div className="flex justify-between items-center text-xs text-neutral-400 ">
-              <span
-                className={`inline-flex max-w-full items-center rounded-full px-2.5 py-1 text-[10px] font-black uppercase ${getDeliveryBadgeClass(orden.metodoEntrega)}`}
-              >
-                {getOrderDeliveryBadgeLabel(orden)}
-              </span>
-              <OrderStatusSelect
-                orden={orden}
-                publicCourierEnabled={publicCourierEnabled}
-                showDeliveryStatus={showDeliveryStatus}
-                statusClass={statusClass}
-                onStatusChange={onStatusChange}
-                onStatusBlocked={onStatusBlocked}
-              />
+              <div className="flex min-w-0 items-center gap-2">
+                <span
+                  className={`inline-flex max-w-full items-center rounded-full px-2.5 py-1 text-[10px] font-black uppercase ${getDeliveryBadgeClass(orden.metodoEntrega)}`}
+                >
+                  {getOrderDeliveryBadgeLabel(orden)}
+                </span>
+                {orden.kitchenExpiredAt && (
+                  <span className="inline-flex items-center rounded-full bg-amber-500/10 px-2.5 py-1 text-[10px] font-black uppercase text-amber-300">
+                    Vencido
+                  </span>
+                )}
+              </div>
+              {whatsappNumber && (
+                <a
+                  href={`https://wa.me/${whatsappNumber}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Contactar a ${orden.cliente} por WhatsApp`}
+                  title="Contactar por WhatsApp"
+                  onClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-400 transition-colors hover:bg-emerald-500/20 hover:text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60"
+                >
+                  <MessageCircle size={16} aria-hidden="true" />
+                </a>
+              )}
             </div>
           </div>
 
@@ -648,6 +520,11 @@ const OrderCard = memo(
               >
                 {getOrderDeliveryBadgeLabel(orden)}
               </p>
+              {orden.kitchenExpiredAt && (
+                <p className="mt-1 w-fit rounded-full bg-amber-500/10 px-2.5 py-1 text-[10px] font-black uppercase text-amber-300">
+                  Vencido
+                </p>
+              )}
             </div>
             <div className="col-span-2">
               <p className="text-xs text-neutral-500">Hora</p>
@@ -662,14 +539,20 @@ const OrderCard = memo(
               </p>
             </div>
             <div className="col-span-2 flex justify-end items-center gap-2">
-              <OrderStatusSelect
-                orden={orden}
-                publicCourierEnabled={publicCourierEnabled}
-                showDeliveryStatus={showDeliveryStatus}
-                statusClass={statusClass}
-                onStatusChange={onStatusChange}
-                onStatusBlocked={onStatusBlocked}
-              />
+              {whatsappNumber && (
+                <a
+                  href={`https://wa.me/${whatsappNumber}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label={`Contactar a ${orden.cliente} por WhatsApp`}
+                  title="Contactar por WhatsApp"
+                  onClick={(event) => event.stopPropagation()}
+                  onKeyDown={(event) => event.stopPropagation()}
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-500/10 text-emerald-400 transition-colors hover:bg-emerald-500/20 hover:text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60"
+                >
+                  <MessageCircle size={16} aria-hidden="true" />
+                </a>
+              )}
             </div>
           </div>
           {showPickupCode && (
@@ -801,6 +684,7 @@ const OrderCard = memo(
                             assigned: "Asignado",
                             picked_up: "Recogido",
                             delivered: "Entregado",
+                            expired: "Vencido",
                           }[orden.deliveryStatus] || orden.deliveryStatus
                         }
                       />
@@ -1570,6 +1454,7 @@ const mapDatabaseOrderToUi = (order) => {
     status: normalizeStatus(order.status),
     databaseStatus: String(order.status || "pending").toLowerCase(),
     deliveryStatus: String(order.delivery_status || "").toLowerCase(),
+    kitchenExpiredAt: order.kitchen_expired_at || null,
     origen: "pos",
     cliente: order.customer_name || "Cliente",
     telefono: order.customer_phone || "Sin teléfono",
@@ -1817,6 +1702,7 @@ const Ordenes = () => {
                     deliveryStatus: String(
                       updatedOrder.delivery_status || "",
                     ).toLowerCase(),
+                    kitchenExpiredAt: updatedOrder.kitchen_expired_at || null,
                   }
                 : order,
             ),
@@ -2019,45 +1905,6 @@ const Ordenes = () => {
   const yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
   const yesterdayKey = getLocalDateKey(yesterday);
-
-  const handleStatusChange = async (orden, type, value) => {
-    if (isDeliveryLockedInPos(orden)) {
-      setBlockedEditOrder(orden);
-      return;
-    }
-
-    const updates =
-      type === "delivery"
-        ? {
-            status: "dispatched",
-            delivery_status: value,
-            updated_at: new Date().toISOString(),
-          }
-        : { status: value, updated_at: new Date().toISOString() };
-    const { data, error } = await supabase
-      .from("orders")
-      .update(updates)
-      .eq("id", orden.id)
-      .select("id")
-      .single();
-
-    if (error) throw error;
-    if (!data) throw new Error("No se pudo actualizar la orden.");
-
-    setOrders((current) =>
-      current.map((currentOrder) => {
-        if (currentOrder.id !== orden.id) return currentOrder;
-        if (type === "delivery") {
-          return { ...currentOrder, status: "despachado", databaseStatus: "dispatched", deliveryStatus: value };
-        }
-        return {
-          ...currentOrder,
-          status: normalizeStatus(value),
-          databaseStatus: value,
-        };
-      }),
-    );
-  };
 
   const handleDelete = async (orden) => {
     if (!canDelete) {
@@ -2634,8 +2481,6 @@ const Ordenes = () => {
                                         onShareTracking={handleShareTracking}
                                         onEdit={handleEdit}
                                         onOpenMap={handleOpenMap}
-                                        onStatusChange={handleStatusChange}
-                                        onStatusBlocked={setBlockedEditOrder}
                                         canDelete={canDelete}
                                       />
                                     </React.Fragment>
