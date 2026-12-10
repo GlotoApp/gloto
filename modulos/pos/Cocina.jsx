@@ -1942,7 +1942,7 @@ const TicketCard = ({
       }}
       className={`relative pt-6 ${
         horizontal
-          ? "w-[min(85vw,360px)] min-w-[260px] shrink-0 snap-start"
+          ? "w-full min-w-0 shrink-0 snap-start sm:w-[min(85vw,360px)] sm:min-w-[260px]"
           : ""
       } ${orderMenuOpen ? "z-40" : ""}`}
     >
