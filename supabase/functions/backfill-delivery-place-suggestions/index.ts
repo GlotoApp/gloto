@@ -27,6 +27,22 @@ const wait = (milliseconds: number) =>
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+const hasServiceRole = (authorization: string | null) => {
+  const token = authorization?.match(/^Bearer ([^\s]+)$/)?.[1];
+  const payload = token?.split(".")[1];
+  if (!payload) return false;
+
+  try {
+    const base64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const claims = JSON.parse(
+      atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "=")),
+    );
+    return claims?.role === "service_role";
+  } catch {
+    return false;
+  }
+};
+
 Deno.serve(async (request: Request) => {
   if (request.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -41,7 +57,8 @@ Deno.serve(async (request: Request) => {
     console.error("Faltan secretos de Supabase para el backfill de barrios.");
     return jsonResponse(500, { error: "El servicio de sugerencias no está configurado." });
   }
-  if (request.headers.get("authorization") !== `Bearer ${serviceRoleKey}`) {
+  // Supabase's gateway verifies the JWT because verify_jwt is enabled for this function.
+  if (!hasServiceRole(request.headers.get("authorization"))) {
     return jsonResponse(401, { error: "No autorizado." });
   }
 
