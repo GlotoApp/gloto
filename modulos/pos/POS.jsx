@@ -146,7 +146,6 @@ const formatStockQuantity = (stock) =>
 
 const DELIVERY_PLACE_SEARCH_URL = "https://photon.komoot.io/api/";
 const DELIVERY_PLACE_REVERSE_URL = "https://photon.komoot.io/reverse";
-const DELIVERY_PLACE_MAX_DISTANCE_KM = 15;
 const PRODUCT_RENDER_BATCH_SIZE = 40;
 const POS_ORDER_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -156,8 +155,10 @@ const getDeliveryPlaceLabel = (properties = {}) => {
     .join(" ");
   const primary = streetAddress || properties.name;
   const locality = [
+    properties.neighbourhood,
     properties.district,
     properties.suburb,
+    properties.quarter,
     properties.city,
     properties.state,
     properties.country,
@@ -171,6 +172,56 @@ const getDeliveryPlaceLabel = (properties = {}) => {
         ) === index,
     )
     .join(", ");
+};
+
+const normalizeDeliveryPlaceQuery = (value = "") =>
+  String(value)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(
+      (word) =>
+        word &&
+        !["el", "la", "los", "las", "de", "del", "barrio", "sector"].includes(
+          word,
+        ),
+    );
+
+const normalizeDeliveryPlaceLabel = (value = "") =>
+  String(value)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+const getDeliveryPlaceQueryScore = (properties = {}, query = "") => {
+  const queryWords = normalizeDeliveryPlaceQuery(query);
+  if (!queryWords.length) return 0;
+
+  const nameWords = normalizeDeliveryPlaceQuery(properties.name || "");
+  const placeWords = normalizeDeliveryPlaceQuery(
+    [
+      properties.name,
+      properties.neighbourhood,
+      properties.suburb,
+      properties.quarter,
+      properties.district,
+    ]
+      .filter(Boolean)
+      .join(" "),
+  );
+  const matchesPlace = queryWords.every((queryWord) =>
+    placeWords.some((placeWord) => placeWord.startsWith(queryWord)),
+  );
+  if (!matchesPlace) return 0;
+
+  const queryText = queryWords.join(" ");
+  const nameText = nameWords.join(" ");
+  if (nameText === queryText) return 3;
+  if (nameText.startsWith(queryText)) return 2;
+  return 1;
 };
 
 const getCoordinateDistanceKm = (first, second) => {
@@ -3616,7 +3667,7 @@ const POS = () => {
     }
 
     setDeliveryPlaceSuggestions([]);
-    if (query.length < 2) {
+    if (query.length < 3) {
       setDeliveryPlaceSearchError("");
       setIsSearchingDeliveryPlaces(false);
       return undefined;
@@ -3626,41 +3677,19 @@ const POS = () => {
       setIsSearchingDeliveryPlaces(true);
       return undefined;
     }
-    if (!deliveryOrigin) {
-      setDeliveryPlaceSearchError(
-        "Configura la ubicación de la tienda para buscar direcciones cercanas.",
-      );
-      setIsSearchingDeliveryPlaces(false);
-      return undefined;
-    }
-
     setDeliveryPlaceSearchError("");
     setIsSearchingDeliveryPlaces(true);
     const controller = new AbortController();
     const timeoutId = window.setTimeout(async () => {
       try {
-        const createSearchParams = () => {
-          const params = new URLSearchParams({ q: query, limit: "50" });
+        const params = new URLSearchParams({ q: query, limit: "10" });
+        if (deliveryOrigin) {
           params.set("lat", String(deliveryOrigin.latitude));
           params.set("lon", String(deliveryOrigin.longitude));
-          const latitudeOffset = DELIVERY_PLACE_MAX_DISTANCE_KM / 111;
-          const longitudeOffset =
-            latitudeOffset /
-            Math.max(Math.cos((deliveryOrigin.latitude * Math.PI) / 180), 0.2);
-          params.set(
-            "bbox",
-            [
-              deliveryOrigin.longitude - longitudeOffset,
-              deliveryOrigin.latitude - latitudeOffset,
-              deliveryOrigin.longitude + longitudeOffset,
-              deliveryOrigin.latitude + latitudeOffset,
-            ].join(","),
-          );
-          return params;
-        };
+        }
 
         const response = await fetch(
-          `${DELIVERY_PLACE_SEARCH_URL}?${createSearchParams()}`,
+          `${DELIVERY_PLACE_SEARCH_URL}?${params}`,
           { signal: controller.signal },
         );
         if (!response.ok) {
@@ -3669,6 +3698,7 @@ const POS = () => {
           );
         }
         const result = await response.json();
+        const seenLabels = new Set();
         const suggestions = (result.features || [])
           .map((feature) => {
             const [longitude, latitude] = feature.geometry?.coordinates || [];
@@ -3687,19 +3717,47 @@ const POS = () => {
               label,
               latitude,
               longitude,
-              distance: getCoordinateDistanceKm(deliveryOrigin, {
-                latitude,
-                longitude,
-              }),
+              relevance: getDeliveryPlaceQueryScore(
+                feature.properties,
+                query,
+              ),
+              isNeighborhood:
+                feature.properties?.osm_key === "place" &&
+                ["neighbourhood", "suburb", "quarter"].includes(
+                  feature.properties?.osm_value,
+                ),
+              distance: deliveryOrigin
+                ? getCoordinateDistanceKm(deliveryOrigin, {
+                    latitude,
+                    longitude,
+                  })
+                : Number.POSITIVE_INFINITY,
             };
           })
-          .filter(
-            (suggestion) =>
-              suggestion &&
-              suggestion.distance <= DELIVERY_PLACE_MAX_DISTANCE_KM,
-          );
+          .filter(Boolean)
+          .filter((suggestion) => suggestion.relevance > 0)
+          .sort(
+            (first, second) =>
+              second.relevance - first.relevance ||
+              Number(second.isNeighborhood) - Number(first.isNeighborhood) ||
+              first.distance - second.distance,
+          )
+          .filter((suggestion) => {
+            const normalizedLabel = normalizeDeliveryPlaceLabel(
+              suggestion.label,
+            );
+            if (seenLabels.has(normalizedLabel)) return false;
+            seenLabels.add(normalizedLabel);
+            return true;
+          })
+          .slice(0, 5)
+          .map(({ id, label, latitude, longitude }) => ({
+            id,
+            label,
+            latitude,
+            longitude,
+          }));
 
-        suggestions.sort((first, second) => first.distance - second.distance);
         setDeliveryPlaceSuggestions(suggestions);
         if (suggestions.length === 0) {
           setDeliveryPlaceSearchError(
@@ -3719,7 +3777,7 @@ const POS = () => {
           setIsSearchingDeliveryPlaces(false);
         }
       }
-    }, 350);
+    }, 500);
 
     return () => {
       window.clearTimeout(timeoutId);
@@ -5336,12 +5394,12 @@ const POS = () => {
         }}
       />
       {!deliveryDestination &&
-        (address.trim().length === 1 ||
+        (address.trim().length > 0 ||
           deliveryPlaceSuggestions.length > 0 ||
           isSearchingDeliveryPlaces ||
           deliveryPlaceSearchError) && (
           <div
-            className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-lg border border-outline bg-surface shadow-xl"
+            className="absolute left-0 right-0 top-full z-50 mt-1 max-h-52 overflow-y-auto rounded-lg border border-outline bg-surface shadow-xl"
             role="listbox"
             aria-label="Sugerencias de direcciones"
           >
@@ -5352,11 +5410,12 @@ const POS = () => {
                   : "Buscando direcciones cercanas..."}
               </p>
             )}
-            {address.trim().length === 1 &&
+            {address.trim().length > 0 &&
+              address.trim().length < 3 &&
               !isSearchingDeliveryPlaces &&
               !deliveryPlaceSearchError && (
                 <p className="px-3 py-2 text-xs text-on-surface-variant">
-                  Escribe otro carácter para ver sugerencias cercanas.
+                  Escribe al menos 3 caracteres para ver sugerencias.
                 </p>
               )}
             {deliveryPlaceSearchError && (
