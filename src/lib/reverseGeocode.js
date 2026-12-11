@@ -1,61 +1,35 @@
-import { supabase } from "./supabaseClient";
-import { normalizeDeliveryPlace } from "./deliveryPlaceCatalog";
+import { getDeliveryPlaceFromFeature } from "./deliveryPlaceCatalog";
 
 const addressCache = new Map();
 const CACHE_DURATION_MS = 14 * 24 * 60 * 60 * 1000;
 
-const isRecord = (value) =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const getAddressLabel = (result) => {
-  const address = isRecord(result.address) ? result.address : {};
-  const street = [
-    address.road || address.pedestrian || address.residential,
-    address.house_number,
-  ]
-    .filter((part) => typeof part === "string" && Boolean(part))
+const getPhotonAddressLabel = (properties = {}) => {
+  const deliveryPlace = getDeliveryPlaceFromFeature(properties);
+  const street = [properties.street, properties.housenumber]
+    .filter((part) => typeof part === "string" && part.trim())
     .join(" ");
-  const locality = [
-    address.neighbourhood,
-    address.suburb,
-    address.quarter,
-    address.city_district,
-    address.city || address.town || address.village || address.municipality,
-    address.state_district,
-    address.state,
-    address.country,
-  ].filter((part) => typeof part === "string" && Boolean(part));
-  const labelParts = [];
+  const parts = [
+    deliveryPlace?.neighborhood,
+    deliveryPlace?.city,
+    street,
+    properties.name,
+    properties.neighbourhood,
+    properties.district,
+    properties.suburb,
+    properties.quarter,
+    properties.city,
+    properties.state,
+    properties.country,
+  ].filter((part) => typeof part === "string" && part.trim());
 
-  for (const part of [street, ...locality]) {
-    if (
-      part &&
-      !labelParts.some(
-        (value) => value.toLocaleLowerCase() === part.toLocaleLowerCase(),
-      )
-    ) {
-      labelParts.push(part);
-    }
-  }
-
-  return (
-    labelParts.join(", ") ||
-    (typeof result.display_name === "string" ? result.display_name.trim() : "")
-  );
-};
-
-const getDeliveryPlace = (result) => {
-  const address = isRecord(result.address) ? result.address : {};
-  return normalizeDeliveryPlace({
-    neighborhood:
-      address.neighbourhood || address.suburb || address.quarter || null,
-    city:
-      address.city ||
-      address.town ||
-      address.village ||
-      address.municipality ||
-      null,
-  });
+  return parts
+    .filter(
+      (part, index, values) =>
+        values.findIndex(
+          (value) => value.toLowerCase() === part.toLowerCase(),
+        ) === index,
+    )
+    .join(", ");
 };
 
 export async function reverseGeocodePlaceCoordinates(
@@ -85,79 +59,37 @@ export async function reverseGeocodePlaceCoordinates(
   }
   if (cachedAddress) addressCache.delete(cacheKey);
 
-  const { data, error } = await supabase.functions.invoke("reverse-geocode", {
-    body: { latitude: cacheLatitude, longitude: cacheLongitude },
-    signal,
-    timeout: 10_000,
+  const params = new URLSearchParams({
+    mode: "reverse",
+    lat: String(cacheLatitude),
+    lon: String(cacheLongitude),
   });
-  if (error) throw error;
-
-  const label = typeof data?.label === "string" ? data.label.trim() : "";
-  if (label) {
-    const deliveryPlace = normalizeDeliveryPlace(data?.deliveryPlace || {});
-    addressCache.set(cacheKey, {
-      label,
-      deliveryPlace,
-      expiresAt: Date.now() + CACHE_DURATION_MS,
-    });
-    return { label, deliveryPlace };
-  }
-  if (data?.lookupOnClient !== true) {
-    throw new Error("No se encontró una dirección para este punto.");
-  }
-
-  const url = new URL("https://nominatim.openstreetmap.org/reverse");
-  url.searchParams.set("lat", String(cacheLatitude));
-  url.searchParams.set("lon", String(cacheLongitude));
-  url.searchParams.set("format", "jsonv2");
-  url.searchParams.set("addressdetails", "1");
-  url.searchParams.set("zoom", "18");
-  url.searchParams.set("accept-language", "es");
-
-  const requestController = new AbortController();
-  const abortRequest = () => requestController.abort();
-  if (signal?.aborted) {
-    abortRequest();
-  } else {
-    signal?.addEventListener("abort", abortRequest, { once: true });
-  }
-  const timeoutId = setTimeout(abortRequest, 8000);
-
-  let response;
-  try {
-    response = await fetch(url, {
-      headers: {
-        Accept: "application/json",
-        "Accept-Language": "es",
-      },
-      signal: requestController.signal,
-    });
-  } finally {
-    clearTimeout(timeoutId);
-    signal?.removeEventListener("abort", abortRequest);
-  }
-
+  const response = await fetch(`/api/address-search?${params}`, { signal });
   if (!response.ok) {
-    throw new Error(`El servicio de direcciones respondió ${response.status}.`);
+    throw new Error(`La búsqueda inversa respondió ${response.status}.`);
   }
 
   const result = await response.json();
-  if (!isRecord(result)) {
-    throw new Error("No se pudo interpretar la dirección del punto.");
+  const features = Array.isArray(result?.features) ? result.features : [];
+  const feature =
+    features.find((item) => getDeliveryPlaceFromFeature(item.properties)) ||
+    features[0];
+  if (!feature) {
+    throw new Error("No se encontró un lugar para estas coordenadas.");
   }
 
-  const resolvedLabel = getAddressLabel(result);
-  if (!resolvedLabel) {
+  const label = getPhotonAddressLabel(feature.properties);
+  if (!label) {
     throw new Error("No se encontró una dirección para este punto.");
   }
 
-  const deliveryPlace = getDeliveryPlace(result);
+  const deliveryPlace = getDeliveryPlaceFromFeature(feature.properties);
   addressCache.set(cacheKey, {
-    label: resolvedLabel,
+    label,
     deliveryPlace,
     expiresAt: Date.now() + CACHE_DURATION_MS,
   });
-  return { label: resolvedLabel, deliveryPlace };
+  return { label, deliveryPlace };
 }
 
 export async function reverseGeocodeCoordinates(point, signal) {

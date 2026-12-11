@@ -102,6 +102,9 @@ const formatMapCoordinates = ({ latitude, longitude }) =>
     )
     .join(", ");
 
+const formatDeliveryPlace = (place) =>
+  place ? `${place.neighborhood}, ${place.city}` : "";
+
 const createGoogleMapsLink = ({ latitude, longitude }) =>
   `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${latitude},${longitude}`)}`;
 
@@ -258,6 +261,7 @@ const TextField = ({
   size = "sm",
   hideLabel = false,
   isSuggested = false,
+  loading = false,
 }) => (
   <div>
     <label
@@ -289,7 +293,10 @@ const TextField = ({
         onBlur={onBlur}
         onPaste={onPaste}
         placeholder={placeholder}
-        className={`w-full rounded-lg bg-surface pr-10 text-on-surface border-outline focus:outline-none focus:border-primary ${
+        aria-busy={loading || undefined}
+        className={`w-full rounded-lg bg-surface ${
+          loading ? "pr-16" : "pr-10"
+        } text-on-surface border-outline focus:outline-none focus:border-primary ${
           size === "md"
             ? "p-2 text-base"
             : size === "compact"
@@ -301,6 +308,20 @@ const TextField = ({
             : ""
         }`}
       />
+      {loading && (
+        <span
+          role="status"
+          aria-label="Buscando el barrio"
+          className="absolute right-10 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center text-primary"
+        >
+          <span
+            aria-hidden="true"
+            className="material-symbols-outlined animate-spin !text-base !leading-none"
+          >
+            progress_activity
+          </span>
+        </span>
+      )}
       <span
         role="button"
         onMouseDown={(e) => e.preventDefault()}
@@ -2097,9 +2118,14 @@ const POS = () => {
   const [isSearchingDeliveryPlaces, setIsSearchingDeliveryPlaces] =
     useState(false);
   const [deliveryPlaceSearchError, setDeliveryPlaceSearchError] = useState("");
+  const [isResolvingDeliveryAddress, setIsResolvingDeliveryAddress] =
+    useState(false);
+  const [deliveryAddressResolveError, setDeliveryAddressResolveError] =
+    useState("");
   const [deliveryDestination, setDeliveryDestination] = useState(null);
   const deliveryDestinationRef = useRef(null);
   const deliveryPlaceSearchControllerRef = useRef(null);
+  const deliveryPlaceSearchDebounceRef = useRef(null);
   const skipReverseGeocodeRef = useRef("");
 
   useEffect(() => {
@@ -2400,13 +2426,22 @@ const POS = () => {
           )
         : null,
     );
-    skipReverseGeocodeRef.current = storedDeliveryDestination
+    skipReverseGeocodeRef.current =
+      storedDeliveryDestination && editAddress.trim()
       ? `${storedDeliveryDestination.latitude.toFixed(6)},${storedDeliveryDestination.longitude.toFixed(6)}`
       : "";
     deliveryDestinationRef.current =
       storedDeliveryMethod === "delivery" ? storedDeliveryDestination : null;
     setDeliveryDestination(
       storedDeliveryMethod === "delivery" ? storedDeliveryDestination : null,
+    );
+    setDeliveryAddressResolveError("");
+    setIsResolvingDeliveryAddress(
+      Boolean(
+        storedDeliveryMethod === "delivery" &&
+          storedDeliveryDestination &&
+          !editAddress.trim(),
+      ),
     );
     setDeliveryRouteDistanceMeters(null);
     setIsCalculatingDeliveryRoute(
@@ -3539,14 +3574,31 @@ const POS = () => {
         0.0000001 &&
       Math.abs(destination.longitude - currentDestination.longitude) <
         0.0000001;
+    const destinationKey = destination
+      ? `${destination.latitude.toFixed(6)},${destination.longitude.toFixed(6)}`
+      : "";
+    const skipReverseGeocode =
+      destination && skipReverseGeocodeRef.current === destinationKey;
 
     if (unchanged) {
       setDeliveryCoordinatesInput(formatMapCoordinates(destination));
+      if (skipReverseGeocode) {
+        setIsResolvingDeliveryAddress(false);
+        setDeliveryAddressResolveError("");
+      } else {
+        setAddress("");
+        setDeliveryAddressResolveError("");
+        setIsResolvingDeliveryAddress(true);
+        setDeliveryDestination({ ...destination });
+      }
       return;
     }
 
     deliveryDestinationRef.current = destination;
     setDeliveryDestination(destination);
+    setIsResolvingDeliveryAddress(Boolean(destination && !skipReverseGeocode));
+    setDeliveryAddressResolveError("");
+    if (destination && !skipReverseGeocode) setAddress("");
     setDeliveryFeeOverride(null);
     setDeliveryCoordinatesInput(
       destination ? formatMapCoordinates(destination) : "",
@@ -3555,6 +3607,14 @@ const POS = () => {
     setDeliveryRouteError("");
     setIsCalculatingDeliveryRoute(Boolean(destination));
   }, []);
+
+  const handleManualDeliveryDestinationChange = useCallback(
+    (destination) => {
+      skipReverseGeocodeRef.current = "";
+      handleDeliveryDestinationChange(destination);
+    },
+    [handleDeliveryDestinationChange],
+  );
 
   const selectPosCustomer = (customer) => {
     const shouldLoadOrderDetails = Boolean(customer.customer_phone);
@@ -3596,6 +3656,10 @@ const POS = () => {
     setLocationText(suggestedValues.locationText);
     setSuggestedCustomerValues(suggestedValues);
     closeCustomerSuggestions();
+    skipReverseGeocodeRef.current =
+      destination && suggestedValues.address.trim()
+        ? `${destination.latitude.toFixed(6)},${destination.longitude.toFixed(6)}`
+        : "";
     handleDeliveryDestinationChange(destination);
   };
 
@@ -3701,6 +3765,10 @@ const POS = () => {
   }, [deliverySettings?.latitude, deliverySettings?.longitude]);
 
   const searchDeliveryPlaces = useCallback(async () => {
+    if (deliveryPlaceSearchDebounceRef.current) {
+      window.clearTimeout(deliveryPlaceSearchDebounceRef.current);
+      deliveryPlaceSearchDebounceRef.current = null;
+    }
     const query = address.trim();
     if (deliveryDestination) {
       setDeliveryPlaceSuggestions([]);
@@ -3708,10 +3776,10 @@ const POS = () => {
       setIsSearchingDeliveryPlaces(false);
       return;
     }
-    if (query.length < 4) {
+    if (query.length < 3) {
       setDeliveryPlaceSuggestions([]);
       setDeliveryPlaceSearchError(
-        "Escribe al menos 4 caracteres de la dirección, luego pulsa Buscar.",
+        "Escribe al menos 3 caracteres de la dirección.",
       );
       setIsSearchingDeliveryPlaces(false);
       return;
@@ -3731,7 +3799,7 @@ const POS = () => {
     try {
       const params = new URLSearchParams({
         q: query,
-        limit: "5",
+        limit: "10",
         mode: "explicit",
       });
       if (deliveryOrigin) {
@@ -3830,6 +3898,40 @@ const POS = () => {
     }
   }, [address, deliveryDestination, deliveryOrigin, isLoadingDeliverySettings]);
 
+  useEffect(() => {
+    const query = address.trim();
+    if (
+      query.length < 3 ||
+      deliveryDestination ||
+      isLoadingDeliverySettings ||
+      isSearchingDeliveryPlaces ||
+      deliveryPlaceSuggestions.length > 0 ||
+      deliveryPlaceSearchError
+    ) {
+      return undefined;
+    }
+
+    deliveryPlaceSearchDebounceRef.current = window.setTimeout(() => {
+      deliveryPlaceSearchDebounceRef.current = null;
+      void searchDeliveryPlaces();
+    }, 350);
+
+    return () => {
+      if (deliveryPlaceSearchDebounceRef.current) {
+        window.clearTimeout(deliveryPlaceSearchDebounceRef.current);
+        deliveryPlaceSearchDebounceRef.current = null;
+      }
+    };
+  }, [
+    address,
+    deliveryDestination,
+    deliveryPlaceSearchError,
+    deliveryPlaceSuggestions.length,
+    isLoadingDeliverySettings,
+    isSearchingDeliveryPlaces,
+    searchDeliveryPlaces,
+  ]);
+
   const selectSharedDeliveryPlace = useCallback(
     async (place) => {
       const label =
@@ -3838,6 +3940,7 @@ const POS = () => {
       deliveryPlaceSearchControllerRef.current?.abort();
       deliveryPlaceSearchControllerRef.current = controller;
       setAddress(label);
+      setDeliveryAddressResolveError("");
       setSelectedDeliveryPlace(place);
       setDeliveryPlaceSuggestions([]);
       setDeliveryPlaceSearchError("");
@@ -3903,16 +4006,30 @@ const POS = () => {
           deliveryDestination,
           controller.signal,
         );
-        if (result.label) {
-          setAddress(result.label);
-          setSelectedDeliveryPlace(result.deliveryPlace);
+        if (controller.signal.aborted) return;
+        if (!result.label) {
+          throw new Error("No se encontró un nombre para estas coordenadas.");
         }
+
+        setAddress(
+          result.deliveryPlace
+            ? formatDeliveryPlace(result.deliveryPlace)
+            : result.label,
+        );
+        setSelectedDeliveryPlace(result.deliveryPlace);
+        setDeliveryAddressResolveError("");
       } catch (error) {
+        if (controller.signal.aborted) return;
+        console.warn(
+          "No se pudo encontrar un barrio cercano para el punto:",
+          error,
+        );
+        setDeliveryAddressResolveError(
+          "No se pudo encontrar el barrio. Puedes escribir la dirección manualmente.",
+        );
+      } finally {
         if (!controller.signal.aborted) {
-          console.warn(
-            "No se pudo obtener la dirección de las coordenadas:",
-            error,
-          );
+          setIsResolvingDeliveryAddress(false);
         }
       }
     }, 500);
@@ -5065,7 +5182,13 @@ const POS = () => {
       );
       setDeliveryDestination(destination);
       deliveryDestinationRef.current = destination;
-      skipReverseGeocodeRef.current = destinationKey;
+      skipReverseGeocodeRef.current = draftData.address?.trim()
+        ? destinationKey
+        : "";
+      setDeliveryAddressResolveError("");
+      setIsResolvingDeliveryAddress(
+        Boolean(destination && !draftData.address?.trim()),
+      );
       setDeliveryFeeOverride(draftData.deliveryFeeOverride ?? null);
       setDeliveryRouteDistanceMeters(
         routeDistance !== null && Number.isFinite(routeDistance)
@@ -5467,9 +5590,10 @@ const POS = () => {
         label="Dirección"
         value={address}
         setValue={setAddress}
-        placeholder="Escribe la dirección y pulsa Enter"
+        placeholder="Escribe la dirección"
         size={isDeliveryMapFullscreen ? "md" : "compact"}
         hideLabel
+        loading={isResolvingDeliveryAddress}
         isSuggested={isCustomerFieldSuggested("address", address)}
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;
@@ -5498,6 +5622,7 @@ const POS = () => {
           deliveryPlaceSearchControllerRef.current?.abort();
           setDeliveryPlaceSuggestions([]);
           setDeliveryPlaceSearchError("");
+          setDeliveryAddressResolveError("");
           setIsSearchingDeliveryPlaces(false);
           setSelectedDeliveryPlace(
             addressContainsDeliveryPlace(value, selectedDeliveryPlace)
@@ -5513,6 +5638,7 @@ const POS = () => {
           deliveryPlaceSearchControllerRef.current?.abort();
           setDeliveryPlaceSuggestions([]);
           setDeliveryPlaceSearchError("");
+          setDeliveryAddressResolveError("");
           setIsSearchingDeliveryPlaces(false);
           setSelectedDeliveryPlace(null);
           setSuggestedCustomerValues((current) =>
@@ -5521,6 +5647,11 @@ const POS = () => {
           handleDeliveryDestinationChange(null);
         }}
       />
+      {deliveryAddressResolveError && (
+        <p role="alert" className="mt-1 text-xs text-red-300">
+          {deliveryAddressResolveError}
+        </p>
+      )}
       {!deliveryDestination &&
         (address.trim().length > 0 ||
           deliveryPlaceSuggestions.length > 0 ||
@@ -5548,7 +5679,7 @@ const POS = () => {
                 </p>
               )}
             {!isSearchingDeliveryPlaces &&
-              address.trim().length >= 4 &&
+              address.trim().length >= 3 &&
               deliveryPlaceSuggestions.length === 0 && (
                 <button
                   type="button"
@@ -5648,7 +5779,7 @@ const POS = () => {
         setDeliveryCoordinatesInput(value);
         const coordinates = parseMapCoordinates(value);
         if (coordinates) {
-          handleDeliveryDestinationChange(coordinates);
+          handleManualDeliveryDestinationChange(coordinates);
         } else if (deliveryDestinationRef.current) {
           handleDeliveryDestinationChange(null);
           setDeliveryCoordinatesInput(value);
@@ -5659,17 +5790,19 @@ const POS = () => {
         const coordinates = parseMapCoordinates(pastedText);
         if (coordinates) {
           event.preventDefault();
-          handleDeliveryDestinationChange(coordinates);
+          handleManualDeliveryDestinationChange(coordinates);
         }
       }}
       onPasteValue={(pastedText) => {
         setDeliveryCoordinatesInput(pastedText);
         const coordinates = parseMapCoordinates(pastedText);
-        if (coordinates) handleDeliveryDestinationChange(coordinates);
+        if (coordinates)
+          handleManualDeliveryDestinationChange(coordinates);
       }}
       onBlur={() => {
         const coordinates = parseMapCoordinates(deliveryCoordinatesInput);
-        if (coordinates) handleDeliveryDestinationChange(coordinates);
+        if (coordinates)
+          handleManualDeliveryDestinationChange(coordinates);
       }}
       onClear={() => {
         setDeliveryCoordinatesInput("");
@@ -5683,7 +5816,7 @@ const POS = () => {
       origin={deliveryOrigin}
       destination={deliveryDestination}
       originLogoUrl={deliveryBusinessLogoUrl}
-      onDestinationChange={handleDeliveryDestinationChange}
+      onDestinationChange={handleManualDeliveryDestinationChange}
       onRouteChange={setDeliveryRouteDistanceMeters}
       onRoutingChange={setIsCalculatingDeliveryRoute}
       onRouteErrorChange={setDeliveryRouteError}
