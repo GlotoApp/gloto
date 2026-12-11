@@ -66,6 +66,7 @@ export const CartProvider = ({ children }) => {
     telefono: "",
     mesa: "",
     direccion: "",
+    deliveryPlace: null,
     puntoRetiro: "",
     deliveryFee: 0,
     latitude: null,
@@ -141,6 +142,7 @@ export const CartProvider = ({ children }) => {
       telefono: "",
       mesa: "",
       direccion: "",
+      deliveryPlace: null,
       puntoRetiro: "",
       deliveryFee: 0,
       latitude: null,
@@ -757,6 +759,8 @@ export const CartProvider = ({ children }) => {
                 longitude: Number(datosCliente.longitude),
               }
             : null,
+        delivery_place:
+          metodoEntrega === "domicilio" ? datosCliente.deliveryPlace || null : null,
         cliente: {
           nombre: datosCliente.nombre || null,
           telefono: datosCliente.telefono

@@ -1,4 +1,5 @@
 import { supabase } from "./supabaseClient";
+import { normalizeDeliveryPlace } from "./deliveryPlaceCatalog";
 
 const addressCache = new Map();
 const CACHE_DURATION_MS = 14 * 24 * 60 * 60 * 1000;
@@ -43,7 +44,21 @@ const getAddressLabel = (result) => {
   );
 };
 
-export async function reverseGeocodeCoordinates(
+const getDeliveryPlace = (result) => {
+  const address = isRecord(result.address) ? result.address : {};
+  return normalizeDeliveryPlace({
+    neighborhood:
+      address.neighbourhood || address.suburb || address.quarter || null,
+    city:
+      address.city ||
+      address.town ||
+      address.village ||
+      address.municipality ||
+      null,
+  });
+};
+
+export async function reverseGeocodePlaceCoordinates(
   { latitude, longitude },
   signal,
 ) {
@@ -63,7 +78,10 @@ export async function reverseGeocodeCoordinates(
   const cacheKey = `${cacheLatitude},${cacheLongitude}`;
   const cachedAddress = addressCache.get(cacheKey);
   if (cachedAddress && cachedAddress.expiresAt > Date.now()) {
-    return cachedAddress.label;
+    return {
+      label: cachedAddress.label,
+      deliveryPlace: cachedAddress.deliveryPlace,
+    };
   }
   if (cachedAddress) addressCache.delete(cacheKey);
 
@@ -76,11 +94,13 @@ export async function reverseGeocodeCoordinates(
 
   const label = typeof data?.label === "string" ? data.label.trim() : "";
   if (label) {
+    const deliveryPlace = normalizeDeliveryPlace(data?.deliveryPlace || {});
     addressCache.set(cacheKey, {
       label,
+      deliveryPlace,
       expiresAt: Date.now() + CACHE_DURATION_MS,
     });
-    return label;
+    return { label, deliveryPlace };
   }
   if (data?.lookupOnClient !== true) {
     throw new Error("No se encontró una dirección para este punto.");
@@ -131,9 +151,16 @@ export async function reverseGeocodeCoordinates(
     throw new Error("No se encontró una dirección para este punto.");
   }
 
+  const deliveryPlace = getDeliveryPlace(result);
   addressCache.set(cacheKey, {
     label: resolvedLabel,
+    deliveryPlace,
     expiresAt: Date.now() + CACHE_DURATION_MS,
   });
-  return resolvedLabel;
+  return { label: resolvedLabel, deliveryPlace };
+}
+
+export async function reverseGeocodeCoordinates(point, signal) {
+  const result = await reverseGeocodePlaceCoordinates(point, signal);
+  return result.label;
 }

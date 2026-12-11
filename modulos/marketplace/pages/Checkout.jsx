@@ -2,7 +2,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "../../../src/lib/supabaseClient";
-import { reverseGeocodeCoordinates } from "../../../src/lib/reverseGeocode";
+import { reverseGeocodePlaceCoordinates } from "../../../src/lib/reverseGeocode";
+import {
+  addressContainsDeliveryPlace,
+  filterDeliveryPlaceCatalog,
+  getDeliveryPlaceFromFeature,
+  loadDeliveryPlaceCatalog,
+  resolveDeliveryPlaceCoordinates,
+} from "../../../src/lib/deliveryPlaceCatalog";
 import {
   ChevronLeft,
   User,
@@ -210,7 +217,46 @@ const Checkout = ({ onVolver, onConfirmar }) => {
   const [isResolvingAddress, setIsResolvingAddress] = useState(false);
   const [addressSearchError, setAddressSearchError] = useState("");
   const [showAddressSuggestions, setShowAddressSuggestions] = useState(false);
+  const addressSearchControllerRef = useRef(null);
   const [isLocating, setIsLocating] = useState(false);
+  const [deliveryPlaceCatalog, setDeliveryPlaceCatalog] = useState([]);
+  const [deliveryPlaceCatalogError, setDeliveryPlaceCatalogError] =
+    useState(false);
+  const sharedPlaceSuggestions = useMemo(
+    () =>
+      filterDeliveryPlaceCatalog(
+        deliveryPlaceCatalog,
+        datosCliente.direccion,
+      ),
+    [datosCliente.direccion, deliveryPlaceCatalog],
+  );
+
+  useEffect(() => {
+    let active = true;
+    const refreshCatalog = () => {
+      loadDeliveryPlaceCatalog(supabase)
+        .then((catalog) => {
+          if (active) {
+            setDeliveryPlaceCatalog(catalog);
+            setDeliveryPlaceCatalogError(false);
+          }
+        })
+        .catch((error) => {
+          console.error("No se pudo cargar el catálogo de barrios:", error);
+          if (active) setDeliveryPlaceCatalogError(true);
+        });
+    };
+    refreshCatalog();
+    const intervalId = window.setInterval(
+      refreshCatalog,
+      15 * 60 * 1000 + 5000,
+    );
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, []);
 
   useEffect(() => {
     if (
@@ -321,7 +367,6 @@ const Checkout = ({ onVolver, onConfirmar }) => {
   const [fullscreenSummaryHeight, setFullscreenSummaryHeight] = useState(0);
   const fullscreenSummaryRef = useRef(null);
   const isConfirmingOrderRef = useRef(false);
-  const skipAddressSearchRef = useRef("");
   const skipReverseGeocodeRef = useRef("");
   const [currentTime, setCurrentTime] = useState(() => new Date());
   const origin = useMemo(() => {
@@ -363,11 +408,16 @@ const Checkout = ({ onVolver, onConfirmar }) => {
   destinationRef.current = destination;
   const handleDestinationChange = useCallback(
     (point) => {
+      addressSearchControllerRef.current?.abort();
+      setIsSearchingAddress(false);
+      setAddressSuggestions([]);
+      setShowAddressSuggestions(false);
       setDeliveryDistanceMeters(null);
       addressSearchCenterRef.current = point;
       actualizarDatoCliente("latitude", point.latitude);
       actualizarDatoCliente("longitude", point.longitude);
       actualizarDatoCliente("direccion", "");
+      actualizarDatoCliente("deliveryPlace", null);
       setIsResolvingAddress(true);
       setAddressSearchError("");
       setLocationError("");
@@ -394,8 +444,8 @@ const Checkout = ({ onVolver, onConfirmar }) => {
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      reverseGeocodeCoordinates(destination, controller.signal)
-        .then((label) => {
+      reverseGeocodePlaceCoordinates(destination, controller.signal)
+        .then((result) => {
           const currentDestination = destinationRef.current;
           if (
             controller.signal.aborted ||
@@ -405,9 +455,9 @@ const Checkout = ({ onVolver, onConfirmar }) => {
           ) {
             return;
           }
-          if (label) {
-            skipAddressSearchRef.current = label;
-            actualizarDatoCliente("direccion", label);
+          if (result.label) {
+            actualizarDatoCliente("direccion", result.label);
+            actualizarDatoCliente("deliveryPlace", result.deliveryPlace);
             setAddressSearchError("");
           } else {
             setAddressSearchError(
@@ -433,97 +483,116 @@ const Checkout = ({ onVolver, onConfirmar }) => {
     };
   }, [destination, datosCliente.direccion, actualizarDatoCliente]);
 
-  useEffect(() => {
+  const searchAddressSuggestions = useCallback(async () => {
     const query = datosCliente.direccion.trim();
-    if (skipAddressSearchRef.current === query) {
-      skipAddressSearchRef.current = "";
+    if (metodoEntrega !== "domicilio") return;
+    setShowAddressSuggestions(true);
+    if (query.length < 4) {
       setAddressSuggestions([]);
-      setShowAddressSuggestions(false);
-      setIsSearchingAddress(false);
-      return undefined;
-    }
-    if (query.length < 3 || metodoEntrega !== "domicilio") {
-      setAddressSuggestions([]);
-      setShowAddressSuggestions(false);
-      setIsSearchingAddress(false);
-      return undefined;
+      setAddressSearchError(
+        "Escribe al menos 4 caracteres y el nombre completo del barrio.",
+      );
+      return;
     }
 
+    addressSearchControllerRef.current?.abort();
     const controller = new AbortController();
+    addressSearchControllerRef.current = controller;
+    setAddressSuggestions([]);
     setAddressSearchError("");
-    const timer = window.setTimeout(() => {
-      if (controller.signal.aborted) return;
-      setIsSearchingAddress(true);
-      setShowAddressSuggestions(true);
-      const searchCenter = addressSearchCenterRef.current || origin;
-      const params = new URLSearchParams({ q: query, limit: "10" });
-      if (searchCenter) {
-        params.set("lat", String(searchCenter.latitude));
-        params.set("lon", String(searchCenter.longitude));
-      }
-      fetch(`/api/address-search?${params}`, { signal: controller.signal })
-        .then((response) => {
-          if (!response.ok) throw new Error("No se pudo buscar el lugar.");
-          return response.json();
-        })
-        .then((result) => {
-          const features = result.features || [];
-          const orderedFeatures = features
-            .map((feature) => {
-              const [longitude, latitude] =
-                feature.geometry?.coordinates || [];
-              return {
-                feature,
-                matchesQuery: matchesNeighborhoodQuery(
-                  feature.properties,
-                  query,
-                ),
-                distance:
-                  searchCenter &&
-                  Number.isFinite(latitude) &&
-                  Number.isFinite(longitude)
-                    ? getDistanceKm(searchCenter, { latitude, longitude })
-                    : Number.POSITIVE_INFINITY,
-                isNeighborhood:
-                  feature.properties?.osm_key === "place" &&
-                  ["neighbourhood", "suburb", "quarter"].includes(
-                    feature.properties?.osm_value,
-                  ),
-              };
-            })
-            .sort(
-              (first, second) =>
-                Number(second.matchesQuery) - Number(first.matchesQuery) ||
-                Number(second.isNeighborhood) -
-                  Number(first.isNeighborhood) ||
-                first.distance - second.distance,
-            )
-            .map(({ feature }) => feature);
-          setAddressSuggestions(orderedFeatures);
-          if (!orderedFeatures.length) {
-            setAddressSearchError(
-              "No encontramos ese lugar. Prueba con otra dirección o barrio.",
-            );
-          }
-        })
-        .catch((error) => {
-          if (error.name === "AbortError") return;
-          console.error("No se pudieron buscar direcciones:", error);
-          setAddressSuggestions([]);
-          setAddressSearchError(
-            "La búsqueda de lugares no está disponible. Puedes marcar el punto en el mapa.",
-          );
-        })
-        .finally(() => {
-          if (!controller.signal.aborted) setIsSearchingAddress(false);
-        });
-    }, 600);
+    setIsSearchingAddress(true);
 
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [datosCliente.direccion, metodoEntrega, origin]);
+    const searchCenter = destination || origin;
+    const params = new URLSearchParams({
+      q: query,
+      limit: "5",
+      mode: "explicit",
+    });
+    if (searchCenter) {
+      params.set("lat", String(searchCenter.latitude));
+      params.set("lon", String(searchCenter.longitude));
+    }
+
+    try {
+      const response = await fetch(`/api/address-search?${params}`, {
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("No se pudo buscar el lugar.");
+      const result = await response.json();
+      const features = result.features || [];
+      const orderedFeatures = features
+        .map((feature) => {
+          const [longitude, latitude] =
+            feature.geometry?.coordinates || [];
+          return {
+            feature,
+            matchesQuery: matchesNeighborhoodQuery(
+              feature.properties,
+              query,
+            ),
+            distance:
+              searchCenter &&
+              Number.isFinite(latitude) &&
+              Number.isFinite(longitude)
+                ? getDistanceKm(searchCenter, { latitude, longitude })
+                : Number.POSITIVE_INFINITY,
+            isNeighborhood:
+              feature.properties?.osm_key === "place" &&
+              ["neighbourhood", "suburb", "quarter"].includes(
+                feature.properties?.osm_value,
+              ),
+          };
+        })
+        .sort(
+          (first, second) =>
+            Number(second.matchesQuery) - Number(first.matchesQuery) ||
+            Number(second.isNeighborhood) -
+              Number(first.isNeighborhood) ||
+            first.distance - second.distance,
+        )
+        .map(({ feature }) => feature);
+      setAddressSuggestions(orderedFeatures);
+      if (!orderedFeatures.length) {
+        setAddressSearchError(
+          "No encontramos ese lugar cerca. Escribe el nombre completo del barrio o marca el punto en el mapa.",
+        );
+      }
+    } catch (error) {
+      if (error.name === "AbortError") return;
+      console.error("No se pudieron buscar direcciones:", error);
+      setAddressSuggestions([]);
+      setAddressSearchError(
+        "No se pudo buscar el lugar. Puedes marcar el punto en el mapa.",
+      );
+    } finally {
+      if (!controller.signal.aborted) setIsSearchingAddress(false);
+    }
+  }, [datosCliente.direccion, destination, metodoEntrega, origin]);
+
+  const updateAddressSearchInput = useCallback(
+    (value) => {
+      addressSearchControllerRef.current?.abort();
+      setIsSearchingAddress(false);
+      setAddressSuggestions([]);
+      setAddressSearchError("");
+      setShowAddressSuggestions(value.trim().length > 0);
+      setDeliveryDistanceMeters(null);
+      actualizarDatoCliente("latitude", null);
+      actualizarDatoCliente("longitude", null);
+      actualizarDatoCliente("direccion", value);
+      if (
+        !addressContainsDeliveryPlace(value, datosCliente.deliveryPlace)
+      ) {
+        actualizarDatoCliente("deliveryPlace", null);
+      }
+    },
+    [actualizarDatoCliente, datosCliente.deliveryPlace],
+  );
+
+  useEffect(
+    () => () => addressSearchControllerRef.current?.abort(),
+    [],
+  );
 
   useEffect(() => {
     const timer = window.setInterval(() => setCurrentTime(new Date()), 30000);
@@ -675,14 +744,21 @@ const Checkout = ({ onVolver, onConfirmar }) => {
     );
   }, [handleDestinationChange]);
 
-  const selectAddressSuggestion = (feature) => {
+  const selectAddressSuggestion = (
+    feature,
+    selectedPlace = getDeliveryPlaceFromFeature(feature.properties),
+    addressLabel = null,
+  ) => {
     const [longitude, latitude] = feature.geometry?.coordinates || [];
     if (!Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude))) {
       setAddressSearchError("Este resultado no tiene una ubicación válida.");
       return;
     }
 
+    addressSearchControllerRef.current?.abort();
+    setIsSearchingAddress(false);
     const label =
+      addressLabel ||
       getPlaceLabel(feature.properties) ||
       `${Number(latitude).toFixed(5)}, ${Number(longitude).toFixed(5)}`;
     skipReverseGeocodeRef.current = `${Number(latitude).toFixed(6)},${Number(longitude).toFixed(6)}`;
@@ -690,15 +766,53 @@ const Checkout = ({ onVolver, onConfirmar }) => {
       latitude: Number(latitude),
       longitude: Number(longitude),
     };
-    skipAddressSearchRef.current = label;
     setDeliveryDistanceMeters(null);
     setAddressSuggestions([]);
     setShowAddressSuggestions(false);
     setAddressSearchError("");
     setIsResolvingAddress(false);
     actualizarDatoCliente("direccion", label);
+    actualizarDatoCliente("deliveryPlace", selectedPlace);
     actualizarDatoCliente("latitude", Number(latitude));
     actualizarDatoCliente("longitude", Number(longitude));
+  };
+
+  const selectSharedPlaceSuggestion = async (place) => {
+    const label = `${place.neighborhood}, ${place.city}`;
+    const controller = new AbortController();
+    addressSearchControllerRef.current?.abort();
+    addressSearchControllerRef.current = controller;
+    setAddressSuggestions([]);
+    setAddressSearchError("");
+    setShowAddressSuggestions(false);
+    setIsSearchingAddress(true);
+    actualizarDatoCliente("direccion", label);
+    actualizarDatoCliente("deliveryPlace", place);
+
+    try {
+      const feature = await resolveDeliveryPlaceCoordinates(
+        place,
+        destination || origin,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      if (feature) {
+        selectAddressSuggestion(feature, place, label);
+      } else {
+        setAddressSearchError(
+          "El barrio quedó escrito. Marca el punto exacto en el mapa para continuar.",
+        );
+      }
+    } catch (error) {
+      if (error.name !== "AbortError") {
+        console.error("No se pudo ubicar el barrio guardado:", error);
+        setAddressSearchError(
+          "El barrio quedó escrito. Marca el punto exacto en el mapa para continuar.",
+        );
+      }
+    } finally {
+      if (!controller.signal.aborted) setIsSearchingAddress(false);
+    }
   };
 
   const renderAddressInput = () => (
@@ -727,31 +841,29 @@ const Checkout = ({ onVolver, onConfirmar }) => {
           placeholder={
             isLocating || isResolvingAddress
               ? "Buscando dirección..."
-              : "Ingresa el barrio"
+              : "Escribe el nombre del barrio"
           }
           value={datosCliente.direccion}
           disabled={isLocating || isResolvingAddress}
+          aria-autocomplete="none"
           autoComplete="off"
           onFocus={() => {
-            if (addressSuggestions.length) setShowAddressSuggestions(true);
+            if (datosCliente.direccion.trim()) {
+              setShowAddressSuggestions(true);
+            }
           }}
           onKeyDown={(event) => {
-            if (
-              event.key === "Enter" &&
-              showAddressSuggestions &&
-              addressSuggestions.length
-            ) {
-              event.preventDefault();
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            if (addressSuggestions.length) {
               selectAddressSuggestion(addressSuggestions[0]);
+            } else {
+              void searchAddressSuggestions();
             }
           }}
           onChange={(event) => {
-            setDeliveryDistanceMeters(null);
             setIsResolvingAddress(false);
-            setAddressSearchError("");
-            actualizarDatoCliente("latitude", null);
-            actualizarDatoCliente("longitude", null);
-            actualizarDatoCliente("direccion", event.target.value);
+            updateAddressSearchInput(event.target.value);
           }}
         />
         {datosCliente.direccion && (
@@ -760,9 +872,12 @@ const Checkout = ({ onVolver, onConfirmar }) => {
             style={{ ...clearButtonStyle, right: 116, padding: 8 }}
             disabled={isLocating || isResolvingAddress}
             onClick={() => {
+              addressSearchControllerRef.current?.abort();
               setDeliveryDistanceMeters(null);
               setAddressSuggestions([]);
               setShowAddressSuggestions(false);
+              setIsSearchingAddress(false);
+              setAddressSearchError("");
               actualizarDatoCliente("direccion", "");
               actualizarDatoCliente("latitude", null);
               actualizarDatoCliente("longitude", null);
@@ -854,6 +969,46 @@ const Checkout = ({ onVolver, onConfirmar }) => {
               boxShadow: "0 12px 30px rgba(0,0,0,0.45)",
             }}
           >
+            {!isSearchingAddress &&
+              addressSuggestions.length === 0 &&
+              sharedPlaceSuggestions.length === 0 &&
+              datosCliente.direccion.trim().length > 0 &&
+              datosCliente.direccion.trim().length < 2 &&
+              !addressSearchError && (
+                <p
+                  style={{
+                    margin: 0,
+                    padding: "12px",
+                    color: "rgba(255,255,255,0.65)",
+                    fontSize: "12px",
+                  }}
+                >
+                  Escribe dos caracteres para ver barrios guardados.
+                </p>
+              )}
+            {!isSearchingAddress &&
+              addressSuggestions.length === 0 &&
+              datosCliente.direccion.trim().length >= 4 && (
+                <button
+                  type="button"
+                  role="option"
+                  aria-selected="false"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => void searchAddressSuggestions()}
+                  style={{
+                    display: "block",
+                    width: "100%",
+                    padding: "11px 13px",
+                    border: 0,
+                    background: "transparent",
+                    color: "#c4b5fd",
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  {addressSearchError ? "Buscar de nuevo" : "Buscar lugares"}
+                </button>
+              )}
             {isSearchingAddress && (
               <p
                 style={{
@@ -866,6 +1021,55 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                 Buscando lugares...
               </p>
             )}
+            {sharedPlaceSuggestions.map((place) => (
+              <button
+                key={`${place.neighborhood}-${place.city}`}
+                type="button"
+                role="option"
+                aria-selected="false"
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => void selectSharedPlaceSuggestion(place)}
+                style={{
+                  display: "block",
+                  width: "100%",
+                  padding: "11px 13px",
+                  border: 0,
+                  borderBottom: "1px solid rgba(255,255,255,0.08)",
+                  background: "transparent",
+                  color: "#fff",
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                <span style={{ display: "block", fontSize: "13px", fontWeight: 700 }}>
+                  {place.neighborhood}
+                </span>
+                <span
+                  style={{
+                    display: "block",
+                    marginTop: "3px",
+                    color: "rgba(255,255,255,0.55)",
+                    fontSize: "11px",
+                  }}
+                >
+                  {place.city}
+                </span>
+              </button>
+            ))}
+            {deliveryPlaceCatalogError &&
+              sharedPlaceSuggestions.length === 0 && (
+                <p
+                  style={{
+                    margin: 0,
+                    padding: "8px 13px",
+                    color: "rgba(255,255,255,0.55)",
+                    fontSize: "11px",
+                  }}
+                >
+                  No se pudo cargar el catálogo local. Puedes buscar el barrio
+                  manualmente.
+                </p>
+              )}
             {!isSearchingAddress &&
               addressSuggestions.map((feature, index) => {
                 const label = getPlaceLabel(feature.properties);
@@ -904,6 +1108,18 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                   </button>
                 );
               })}
+              {addressSuggestions.length > 0 && (
+                <p
+                  style={{
+                    margin: 0,
+                    padding: "8px 13px",
+                    color: "rgba(255,255,255,0.5)",
+                    fontSize: "10px",
+                  }}
+                >
+                  © OpenStreetMap contributors
+                </p>
+              )}
             {!isSearchingAddress && addressSearchError && (
               <p
                 role="status"
@@ -1349,50 +1565,45 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                             background: "rgba(9,9,11,0.96)",
                           }}
                           aria-label="Buscar barrio"
-                          aria-autocomplete="list"
+                          aria-autocomplete="none"
                           aria-expanded={showAddressSuggestions}
                           placeholder={
                             isLocating || isResolvingAddress
                               ? "Buscando dirección..."
-                              : "Ingresa el barrio"
+                              : "Escribe el nombre del barrio"
                           }
                           value={datosCliente.direccion}
                           disabled={isLocating || isResolvingAddress}
                           autoComplete="off"
                           onFocus={() => {
-                            if (addressSuggestions.length) {
+                            if (datosCliente.direccion.trim()) {
                               setShowAddressSuggestions(true);
                             }
                           }}
                           onKeyDown={(event) => {
-                            if (
-                              event.key === "Enter" &&
-                              showAddressSuggestions &&
-                              addressSuggestions.length
-                            ) {
-                              event.preventDefault();
+                            if (event.key !== "Enter") return;
+                            event.preventDefault();
+                            if (addressSuggestions.length) {
                               selectAddressSuggestion(addressSuggestions[0]);
+                            } else {
+                              void searchAddressSuggestions();
                             }
                           }}
                           onChange={(event) => {
-                            setDeliveryDistanceMeters(null);
                             setIsResolvingAddress(false);
-                            setAddressSearchError("");
-                            actualizarDatoCliente("latitude", null);
-                            actualizarDatoCliente("longitude", null);
-                            actualizarDatoCliente(
-                              "direccion",
-                              event.target.value,
-                            );
+                            updateAddressSearchInput(event.target.value);
                           }}
                         />
                         {datosCliente.direccion && (
                           <button
                             type="button"
                             onClick={() => {
+                              addressSearchControllerRef.current?.abort();
                               setDeliveryDistanceMeters(null);
                               setAddressSuggestions([]);
                               setShowAddressSuggestions(false);
+                              setIsSearchingAddress(false);
+                              setAddressSearchError("");
                               actualizarDatoCliente("direccion", "");
                               actualizarDatoCliente("latitude", null);
                               actualizarDatoCliente("longitude", null);
@@ -1425,6 +1636,53 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                               boxShadow: "0 12px 30px rgba(0,0,0,0.55)",
                             }}
                           >
+                            {!isSearchingAddress &&
+                              addressSuggestions.length === 0 &&
+                              sharedPlaceSuggestions.length === 0 &&
+                              datosCliente.direccion.trim().length > 0 &&
+                              datosCliente.direccion.trim().length < 2 &&
+                              !addressSearchError && (
+                                <p
+                                  style={{
+                                    margin: 0,
+                                    padding: "12px",
+                                    color: "rgba(255,255,255,0.65)",
+                                    fontSize: "12px",
+                                  }}
+                                >
+                                  Escribe dos caracteres para ver barrios
+                                  guardados.
+                                </p>
+                              )}
+                            {!isSearchingAddress &&
+                              addressSuggestions.length === 0 &&
+                              datosCliente.direccion.trim().length >= 4 && (
+                                <button
+                                  type="button"
+                                  role="option"
+                                  aria-selected="false"
+                                  onMouseDown={(event) =>
+                                    event.preventDefault()
+                                  }
+                                  onClick={() =>
+                                    void searchAddressSuggestions()
+                                  }
+                                  style={{
+                                    display: "block",
+                                    width: "100%",
+                                    padding: "11px 13px",
+                                    border: 0,
+                                    background: "transparent",
+                                    color: "#c4b5fd",
+                                    textAlign: "left",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  {addressSearchError
+                                    ? "Buscar de nuevo"
+                                    : "Buscar lugares"}
+                                </button>
+                              )}
                             {isSearchingAddress && (
                               <p
                                 style={{
@@ -1437,6 +1695,66 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                                 Buscando lugares...
                               </p>
                             )}
+                            {sharedPlaceSuggestions.map((place) => (
+                              <button
+                                key={`${place.neighborhood}-${place.city}`}
+                                type="button"
+                                role="option"
+                                aria-selected="false"
+                                onMouseDown={(event) =>
+                                  event.preventDefault()
+                                }
+                                onClick={() =>
+                                  void selectSharedPlaceSuggestion(place)
+                                }
+                                style={{
+                                  display: "block",
+                                  width: "100%",
+                                  padding: "11px 13px",
+                                  border: 0,
+                                  borderBottom:
+                                    "1px solid rgba(255,255,255,0.08)",
+                                  background: "transparent",
+                                  color: "#fff",
+                                  textAlign: "left",
+                                  cursor: "pointer",
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    display: "block",
+                                    fontSize: "13px",
+                                    fontWeight: 700,
+                                  }}
+                                >
+                                  {place.neighborhood}
+                                </span>
+                                <span
+                                  style={{
+                                    display: "block",
+                                    marginTop: "3px",
+                                    color: "rgba(255,255,255,0.55)",
+                                    fontSize: "11px",
+                                  }}
+                                >
+                                  {place.city}
+                                </span>
+                              </button>
+                            ))}
+                            {deliveryPlaceCatalogError &&
+                              sharedPlaceSuggestions.length === 0 && (
+                                <p
+                                  style={{
+                                    margin: 0,
+                                    padding: "8px 13px",
+                                    color: "rgba(255,255,255,0.55)",
+                                    fontSize: "11px",
+                                  }}
+                                >
+                                  No se pudo cargar el catálogo local. Puedes
+                                  buscar el barrio manualmente.
+                                </p>
+                              )}
                             {!isSearchingAddress &&
                               addressSuggestions.map((feature, index) => {
                                 const label = getPlaceLabel(
@@ -1488,6 +1806,18 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                                   </button>
                                 );
                               })}
+                            {addressSuggestions.length > 0 && (
+                              <p
+                                style={{
+                                  margin: 0,
+                                  padding: "8px 13px",
+                                  color: "rgba(255,255,255,0.5)",
+                                  fontSize: "10px",
+                                }}
+                              >
+                                © OpenStreetMap contributors
+                              </p>
+                            )}
                             {!isSearchingAddress && addressSearchError && (
                               <p
                                 role="status"

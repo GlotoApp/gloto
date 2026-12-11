@@ -32,3 +32,6 @@ verify_jwt = false
 
 [functions.reverse-geocode]
 verify_jwt = false
+
+[functions.backfill-delivery-place-suggestions]
+verify_jwt = true

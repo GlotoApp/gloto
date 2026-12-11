@@ -1,5 +1,48 @@
 # Edge Functions
 
+## Sugerencias compartidas de barrios
+
+Las pantallas de POS y Checkout cargan una sola vez un catálogo común y filtran
+los barrios localmente mientras se escribe. El catálogo guarda únicamente el
+nombre del barrio y la ciudad, consolida pedidos repetidos y no expone calles,
+referencias, clientes, negocios ni coordenadas.
+
+Para poblarlo con ubicaciones de pedidos anteriores, aplica la migración y
+despliega la función:
+
+```sh
+supabase db push
+supabase functions deploy reverse-geocode
+supabase functions deploy backfill-delivery-place-suggestions
+```
+
+La función procesa hasta diez pedidos por llamada y consulta Nominatim a un
+máximo de una solicitud por segundo. El progreso se conserva y solo se procesa
+la ubicación guardada; la dirección escrita, los datos del cliente y el negocio
+no se leen ni se envían. Para ejecutar o reanudar el proceso desde PowerShell,
+define localmente `SUPABASE_SERVICE_ROLE_KEY` con la clave de servicio de
+Supabase y ejecuta:
+
+```powershell
+$projectRef = "TU_PROJECT_REF"
+$serviceRoleKey = $env:SUPABASE_SERVICE_ROLE_KEY
+if (-not $serviceRoleKey) { throw "Define SUPABASE_SERVICE_ROLE_KEY localmente." }
+$headers = @{
+  Authorization = "Bearer $serviceRoleKey"
+  apikey = $serviceRoleKey
+}
+$uri = "https://$projectRef.supabase.co/functions/v1/backfill-delivery-place-suggestions"
+do {
+  $batch = Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType "application/json" -Body "{}"
+  Write-Host "Procesados: $($batch.processed); barrios guardados: $($batch.catalogued)"
+} until ($batch.complete)
+```
+
+No pegues la clave en el código ni la compartas por chat. Las nuevas órdenes
+también contribuyen cuando se selecciona un barrio o se confirma un punto cuyo
+geocodificador identifica barrio y ciudad; escribir una dirección manual no la
+envía al catálogo.
+
 ## Notificaciones push de pedidos y plan
 
 La app ya puede mostrar avisos mientras Gloto está abierta. Para que un pedido
