@@ -66,7 +66,7 @@ Deno.serve(async (request: Request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: state, error: stateError } = await adminClient
-    .from("shared_delivery_place_backfill_state")
+    .from("shared_delivery_address_backfill_state")
     .select("last_order_id, is_complete")
     .eq("id", true)
     .single();
@@ -84,7 +84,7 @@ Deno.serve(async (request: Request) => {
   }
 
   const { data: orders, error: batchError } = await adminClient.rpc(
-    "get_shared_delivery_place_backfill_batch",
+    "get_shared_delivery_address_backfill_batch",
     {
       p_after_order_id: state.last_order_id,
       p_limit: 10,
@@ -185,15 +185,12 @@ Deno.serve(async (request: Request) => {
         isSafePlaceName(city) &&
         neighborhood.trim().toLowerCase() !== city.trim().toLowerCase()
       ) {
-        const { error: recordError } = await adminClient.rpc(
+        const { error: placeError } = await adminClient.rpc(
           "record_shared_delivery_place",
-          {
-            p_neighborhood: neighborhood,
-            p_city: city,
-          },
+          { p_neighborhood: neighborhood, p_city: city },
         );
-        if (recordError) {
-          console.error("No se pudo guardar el barrio del backfill:", recordError);
+        if (placeError) {
+          console.error("No se pudo guardar el barrio del backfill:", placeError);
           return jsonResponse(500, {
             error: "No se pudo guardar una sugerencia; el progreso se conserva.",
             processed,
@@ -201,12 +198,33 @@ Deno.serve(async (request: Request) => {
             complete: false,
           });
         }
-        catalogued += 1;
+        const { data: addressRecorded, error: addressError } =
+          await adminClient.rpc(
+            "record_shared_delivery_address_suggestion",
+            {
+              p_address: order.delivery_address,
+              p_neighborhood: neighborhood,
+              p_city: city,
+            },
+          );
+        if (addressError) {
+          console.error(
+            "No se pudo guardar la dirección sugerida del backfill:",
+            addressError,
+          );
+          return jsonResponse(500, {
+            error: "No se pudo guardar la sugerencia; el progreso se conserva.",
+            processed,
+            catalogued,
+            complete: false,
+          });
+        }
+        if (addressRecorded) catalogued += 1;
       }
     }
 
     const { error: progressError } = await adminClient
-      .from("shared_delivery_place_backfill_state")
+      .from("shared_delivery_address_backfill_state")
       .update({
         last_order_id: order.order_id,
         updated_at: new Date().toISOString(),

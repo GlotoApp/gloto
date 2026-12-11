@@ -2113,7 +2113,7 @@ const POS = () => {
           }
         })
         .catch((error) => {
-          console.error("No se pudo cargar el catálogo de barrios:", error);
+          console.error("No se pudo cargar el catálogo de direcciones:", error);
           if (active) setDeliveryPlaceCatalogError(true);
         });
     };
@@ -3711,7 +3711,7 @@ const POS = () => {
     if (query.length < 4) {
       setDeliveryPlaceSuggestions([]);
       setDeliveryPlaceSearchError(
-        "Escribe al menos 4 caracteres y el nombre del barrio, luego pulsa Buscar.",
+        "Escribe al menos 4 caracteres de la dirección, luego pulsa Buscar.",
       );
       setIsSearchingDeliveryPlaces(false);
       return;
@@ -3812,7 +3812,7 @@ const POS = () => {
       setDeliveryPlaceSuggestions(suggestions);
       if (suggestions.length === 0) {
         setDeliveryPlaceSearchError(
-          "No encontramos ese lugar cerca. Escribe el nombre completo del barrio o marca el punto en el mapa.",
+          "No encontramos esa dirección cerca. Escribe otra parte o marca el punto en el mapa.",
         );
       }
     } catch (error) {
@@ -3832,7 +3832,8 @@ const POS = () => {
 
   const selectSharedDeliveryPlace = useCallback(
     async (place) => {
-      const label = `${place.neighborhood}, ${place.city}`;
+      const label =
+        place.label || `${place.neighborhood}, ${place.city}`;
       const controller = new AbortController();
       deliveryPlaceSearchControllerRef.current?.abort();
       deliveryPlaceSearchControllerRef.current = controller;
@@ -3855,7 +3856,7 @@ const POS = () => {
           !Number.isFinite(Number(longitude))
         ) {
           setDeliveryPlaceSearchError(
-            "El barrio quedó escrito. Marca el punto exacto en el mapa para continuar.",
+            "La dirección quedó escrita. Marca el punto exacto en el mapa para continuar.",
           );
           return;
         }
@@ -3869,9 +3870,9 @@ const POS = () => {
         setSelectedDeliveryPlace(place);
       } catch (error) {
         if (error.name !== "AbortError") {
-          console.error("No se pudo ubicar el barrio guardado:", error);
+          console.error("No se pudo ubicar la dirección guardada:", error);
           setDeliveryPlaceSearchError(
-            "El barrio quedó escrito. Marca el punto exacto en el mapa para continuar.",
+            "La dirección quedó escrita. Marca el punto exacto en el mapa para continuar.",
           );
         }
       } finally {
@@ -5466,7 +5467,7 @@ const POS = () => {
         label="Dirección"
         value={address}
         setValue={setAddress}
-        placeholder="Escribe el barrio y pulsa Enter"
+        placeholder="Escribe la dirección y pulsa Enter"
         size={isDeliveryMapFullscreen ? "md" : "compact"}
         hideLabel
         isSuggested={isCustomerFieldSuggested("address", address)}
@@ -5543,7 +5544,7 @@ const POS = () => {
               !isSearchingDeliveryPlaces &&
               !deliveryPlaceSearchError && (
                 <p className="px-3 py-2 text-xs text-on-surface-variant">
-                  Escribe dos caracteres para ver barrios guardados.
+                  Escribe dos caracteres para ver direcciones guardadas.
                 </p>
               )}
             {!isSearchingDeliveryPlaces &&
@@ -5571,7 +5572,7 @@ const POS = () => {
             )}
             {sharedDeliveryPlaceSuggestions.map((place) => (
               <button
-                key={`${place.neighborhood}-${place.city}`}
+                key={`${place.addressHint}-${place.neighborhood}-${place.city}`}
                 type="button"
                 role="option"
                 aria-selected="false"
@@ -5580,18 +5581,20 @@ const POS = () => {
                 className="block w-full border-b border-outline/40 px-3 py-2 text-left text-xs text-on-surface transition last:border-b-0 hover:bg-surface-hover"
               >
                 <span className="block truncate font-semibold">
-                  {place.neighborhood}
+                  {place.addressHint || place.neighborhood}
                 </span>
                 <span className="mt-0.5 block truncate text-on-surface-variant">
-                  {place.city}
+                  {place.addressHint
+                    ? `${place.neighborhood}, ${place.city}`
+                    : place.city}
                 </span>
               </button>
             ))}
             {deliveryPlaceCatalogError &&
               sharedDeliveryPlaceSuggestions.length === 0 && (
                 <p className="px-3 py-2 text-xs text-on-surface-variant">
-                  No se pudo cargar el catálogo local. Puedes buscar el barrio
-                  manualmente.
+                  No se pudo cargar el catálogo local. Puedes escribir la
+                  dirección manualmente.
                 </p>
               )}
             {!isSearchingDeliveryPlaces &&

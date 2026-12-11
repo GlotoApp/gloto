@@ -242,7 +242,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
           }
         })
         .catch((error) => {
-          console.error("No se pudo cargar el catálogo de barrios:", error);
+          console.error("No se pudo cargar el catálogo de direcciones:", error);
           if (active) setDeliveryPlaceCatalogError(true);
         });
     };
@@ -490,7 +490,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
     if (query.length < 4) {
       setAddressSuggestions([]);
       setAddressSearchError(
-        "Escribe al menos 4 caracteres y el nombre completo del barrio.",
+        "Escribe al menos 4 caracteres de la dirección.",
       );
       return;
     }
@@ -554,7 +554,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
       setAddressSuggestions(orderedFeatures);
       if (!orderedFeatures.length) {
         setAddressSearchError(
-          "No encontramos ese lugar cerca. Escribe el nombre completo del barrio o marca el punto en el mapa.",
+          "No encontramos esa dirección cerca. Escribe otra parte o marca el punto en el mapa.",
         );
       }
     } catch (error) {
@@ -778,7 +778,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
   };
 
   const selectSharedPlaceSuggestion = async (place) => {
-    const label = `${place.neighborhood}, ${place.city}`;
+    const label = place.label || `${place.neighborhood}, ${place.city}`;
     const controller = new AbortController();
     addressSearchControllerRef.current?.abort();
     addressSearchControllerRef.current = controller;
@@ -800,14 +800,14 @@ const Checkout = ({ onVolver, onConfirmar }) => {
         selectAddressSuggestion(feature, place, label);
       } else {
         setAddressSearchError(
-          "El barrio quedó escrito. Marca el punto exacto en el mapa para continuar.",
+          "La dirección quedó escrita. Marca el punto exacto en el mapa para continuar.",
         );
       }
     } catch (error) {
       if (error.name !== "AbortError") {
-        console.error("No se pudo ubicar el barrio guardado:", error);
+        console.error("No se pudo ubicar la dirección guardada:", error);
         setAddressSearchError(
-          "El barrio quedó escrito. Marca el punto exacto en el mapa para continuar.",
+          "La dirección quedó escrita. Marca el punto exacto en el mapa para continuar.",
         );
       }
     } finally {
@@ -841,7 +841,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
           placeholder={
             isLocating || isResolvingAddress
               ? "Buscando dirección..."
-              : "Escribe el nombre del barrio"
+              : "Escribe la dirección"
           }
           value={datosCliente.direccion}
           disabled={isLocating || isResolvingAddress}
@@ -983,7 +983,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                     fontSize: "12px",
                   }}
                 >
-                  Escribe dos caracteres para ver barrios guardados.
+                  Escribe dos caracteres para ver direcciones guardadas.
                 </p>
               )}
             {!isSearchingAddress &&
@@ -1023,7 +1023,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
             )}
             {sharedPlaceSuggestions.map((place) => (
               <button
-                key={`${place.neighborhood}-${place.city}`}
+                key={`${place.addressHint}-${place.neighborhood}-${place.city}`}
                 type="button"
                 role="option"
                 aria-selected="false"
@@ -1042,7 +1042,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                 }}
               >
                 <span style={{ display: "block", fontSize: "13px", fontWeight: 700 }}>
-                  {place.neighborhood}
+                  {place.addressHint || place.neighborhood}
                 </span>
                 <span
                   style={{
@@ -1052,7 +1052,9 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                     fontSize: "11px",
                   }}
                 >
-                  {place.city}
+                  {place.addressHint
+                    ? `${place.neighborhood}, ${place.city}`
+                    : place.city}
                 </span>
               </button>
             ))}
@@ -1066,8 +1068,8 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                     fontSize: "11px",
                   }}
                 >
-                  No se pudo cargar el catálogo local. Puedes buscar el barrio
-                  manualmente.
+                  No se pudo cargar el catálogo local. Puedes escribir la
+                  dirección manualmente.
                 </p>
               )}
             {!isSearchingAddress &&
@@ -1564,13 +1566,13 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                             borderColor: "rgba(255,255,255,0.18)",
                             background: "rgba(9,9,11,0.96)",
                           }}
-                          aria-label="Buscar barrio"
+                          aria-label="Buscar dirección"
                           aria-autocomplete="none"
                           aria-expanded={showAddressSuggestions}
                           placeholder={
                             isLocating || isResolvingAddress
                               ? "Buscando dirección..."
-                              : "Escribe el nombre del barrio"
+                              : "Escribe la dirección"
                           }
                           value={datosCliente.direccion}
                           disabled={isLocating || isResolvingAddress}
@@ -1650,7 +1652,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                                     fontSize: "12px",
                                   }}
                                 >
-                                  Escribe dos caracteres para ver barrios
+                                  Escribe dos caracteres para ver direcciones
                                   guardados.
                                 </p>
                               )}
@@ -1697,7 +1699,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                             )}
                             {sharedPlaceSuggestions.map((place) => (
                               <button
-                                key={`${place.neighborhood}-${place.city}`}
+                                key={`${place.addressHint}-${place.neighborhood}-${place.city}`}
                                 type="button"
                                 role="option"
                                 aria-selected="false"
@@ -1727,7 +1729,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                                     fontWeight: 700,
                                   }}
                                 >
-                                  {place.neighborhood}
+                                  {place.addressHint || place.neighborhood}
                                 </span>
                                 <span
                                   style={{
@@ -1737,7 +1739,9 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                                     fontSize: "11px",
                                   }}
                                 >
-                                  {place.city}
+                                  {place.addressHint
+                                    ? `${place.neighborhood}, ${place.city}`
+                                    : place.city}
                                 </span>
                               </button>
                             ))}
@@ -1752,7 +1756,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                                   }}
                                 >
                                   No se pudo cargar el catálogo local. Puedes
-                                  buscar el barrio manualmente.
+                                  escribir la dirección manualmente.
                                 </p>
                               )}
                             {!isSearchingAddress &&

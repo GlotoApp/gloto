@@ -1,27 +1,26 @@
 # Edge Functions
 
-## Sugerencias compartidas de barrios
+## Sugerencias compartidas de direcciones
 
-Las pantallas de POS y Checkout cargan una sola vez un catálogo común y filtran
-los barrios localmente mientras se escribe. El catálogo guarda únicamente el
-nombre del barrio y la ciudad, consolida pedidos repetidos y no expone calles,
-referencias, clientes, negocios ni coordenadas.
+POS y Checkout cargan una vez el catálogo común y filtran localmente mientras
+se escribe. `shared_delivery_address_suggestions` se alimenta de
+`orders.delivery_address` y de las coordenadas de `orders.metadata`. Guarda el
+tramo de calle sin número de vivienda, apartamento ni referencias, junto con
+barrio y ciudad. Las coordenadas solo se usan para resolver el barrio y no se
+guardan en el catálogo; solo las coordenadas se envían a Nominatim, nunca la
+dirección escrita.
 
-Para poblarlo con ubicaciones de pedidos anteriores, aplica la migración y
-despliega la función:
+Aplica la migración y despliega la función:
 
 ```sh
-supabase db push
-supabase functions deploy reverse-geocode
-supabase functions deploy backfill-delivery-place-suggestions
+supabase db query --remote=TU_PROJECT_REF --file supabase/migrations/20261210020000_shared_delivery_address_suggestions.sql --yes
+supabase functions deploy backfill-delivery-place-suggestions --project-ref TU_PROJECT_REF --yes
 ```
 
 La función procesa hasta diez pedidos por llamada y consulta Nominatim a un
-máximo de una solicitud por segundo. El progreso se conserva y solo se procesa
-la ubicación guardada; la dirección escrita, los datos del cliente y el negocio
-no se leen ni se envían. Para ejecutar o reanudar el proceso desde PowerShell,
-define localmente `SUPABASE_SERVICE_ROLE_KEY` con la clave de servicio de
-Supabase y ejecuta:
+máximo de una solicitud por segundo usando solo las coordenadas guardadas. El
+progreso se conserva y se puede reanudar. Para ejecutar el backfill desde
+PowerShell, configura localmente la clave JWT `service_role` de Supabase:
 
 ```powershell
 $projectRef = "TU_PROJECT_REF"
@@ -34,14 +33,13 @@ $headers = @{
 $uri = "https://$projectRef.supabase.co/functions/v1/backfill-delivery-place-suggestions"
 do {
   $batch = Invoke-RestMethod -Uri $uri -Method Post -Headers $headers -ContentType "application/json" -Body "{}"
-  Write-Host "Procesados: $($batch.processed); barrios guardados: $($batch.catalogued)"
+  Write-Host "Procesados: $($batch.processed); direcciones guardadas: $($batch.catalogued)"
 } until ($batch.complete)
 ```
 
 No pegues la clave en el código ni la compartas por chat. Las nuevas órdenes
-también contribuyen cuando se selecciona un barrio o se confirma un punto cuyo
-geocodificador identifica barrio y ciudad; escribir una dirección manual no la
-envía al catálogo.
+contribuyen cuando contienen una dirección, coordenadas y un barrio/ciudad
+resuelto.
 
 ## Notificaciones push de pedidos y plan
 

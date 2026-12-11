@@ -63,16 +63,30 @@ export const loadDeliveryPlaceCatalog = async (supabase) => {
   if (catalogRequest) return catalogRequest;
 
   catalogRequest = (async () => {
-    const { data, error } = await supabase
-      .from("shared_delivery_place_suggestions")
-      .select("neighborhood, city, usage_count")
-      .order("usage_count", { ascending: false })
-      .order("neighborhood", { ascending: true })
-      .limit(MAX_CATALOG_ENTRIES);
+    const [addressResult, placeResult] = await Promise.all([
+      supabase
+        .from("shared_delivery_address_suggestions")
+        .select("address_hint, neighborhood, city, usage_count")
+        .order("usage_count", { ascending: false })
+        .limit(MAX_CATALOG_ENTRIES),
+      supabase
+        .from("shared_delivery_place_suggestions")
+        .select("neighborhood, city, usage_count")
+        .order("usage_count", { ascending: false })
+        .order("neighborhood", { ascending: true })
+        .limit(MAX_CATALOG_ENTRIES),
+    ]);
 
-    if (error) throw error;
+    if (addressResult.error) throw addressResult.error;
+    if (placeResult.error) throw placeResult.error;
 
-    cachedCatalog = data || [];
+    cachedCatalog = [
+      ...(addressResult.data || []),
+      ...(placeResult.data || []).map((place) => ({
+        ...place,
+        address_hint: null,
+      })),
+    ];
     catalogExpiresAt = Date.now() + CACHE_DURATION_MS;
     return cachedCatalog;
   })();
@@ -91,11 +105,16 @@ export const filterDeliveryPlaceCatalog = (catalog, query) => {
   return (catalog || [])
     .map((place) => ({
       ...place,
+      normalizedAddressHint: normalizeText(place.address_hint),
       normalizedNeighborhood: normalizeText(place.neighborhood),
       normalizedCity: normalizeText(place.city),
     }))
     .filter(
       (place) =>
+        place.normalizedAddressHint.startsWith(normalizedQuery) ||
+        place.normalizedAddressHint
+          .split(" ")
+          .some((word) => word.startsWith(normalizedQuery)) ||
         place.normalizedNeighborhood.startsWith(normalizedQuery) ||
         place.normalizedNeighborhood
           .split(" ")
@@ -109,16 +128,29 @@ export const filterDeliveryPlaceCatalog = (catalog, query) => {
         normalizedQuery,
       );
       return (
+        Number(
+          second.normalizedAddressHint.startsWith(normalizedQuery),
+        ) -
+          Number(first.normalizedAddressHint.startsWith(normalizedQuery)) ||
         Number(secondStartsWith) - Number(firstStartsWith) ||
         Number(second.usage_count || 0) - Number(first.usage_count || 0) ||
-        first.normalizedNeighborhood.localeCompare(second.normalizedNeighborhood)
+        first.normalizedAddressHint.localeCompare(
+          second.normalizedAddressHint,
+        ) ||
+        first.normalizedNeighborhood.localeCompare(
+          second.normalizedNeighborhood,
+        )
       );
     })
     .slice(0, MAX_SUGGESTIONS)
-    .map(({ neighborhood, city, usage_count }) => ({
+    .map(({ address_hint, neighborhood, city, usage_count }) => ({
+      addressHint: address_hint || "",
       neighborhood,
       city,
       usageCount: usage_count || 0,
+      label: address_hint
+        ? `${address_hint}, ${neighborhood}, ${city}`
+        : `${neighborhood}, ${city}`,
     }));
 };
 
@@ -137,7 +169,13 @@ export const resolveDeliveryPlaceCoordinates = async (
   signal,
 ) => {
   const params = new URLSearchParams({
-    q: `${place.neighborhood}, ${place.city}`,
+    q: [
+      place.addressHint || place.address_hint,
+      place.neighborhood,
+      place.city,
+    ]
+      .filter(Boolean)
+      .join(", "),
     limit: "5",
     mode: "explicit",
   });
