@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { supabase } from "../../../src/lib/supabaseClient";
+import { reverseGeocodeCoordinates } from "../../../src/lib/reverseGeocode";
 import {
   ChevronLeft,
   User,
@@ -30,7 +31,6 @@ const fmt = (n) =>
   }).format(n);
 
 const PHOTON_URL = "https://photon.komoot.io/api/";
-const PHOTON_REVERSE_URL = "https://photon.komoot.io/reverse";
 
 const getDistanceKm = (first, second) => {
   const toRadians = (degrees) => (degrees * Math.PI) / 180;
@@ -361,6 +361,8 @@ const Checkout = ({ onVolver, onConfirmar }) => {
     return { latitude, longitude };
   }, [datosCliente.latitude, datosCliente.longitude]);
   const addressSearchCenterRef = useRef(destination);
+  const destinationRef = useRef(destination);
+  destinationRef.current = destination;
   const handleDestinationChange = useCallback(
     (point) => {
       setDeliveryDistanceMeters(null);
@@ -394,18 +396,17 @@ const Checkout = ({ onVolver, onConfirmar }) => {
 
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({
-        lat: String(destination.latitude),
-        lon: String(destination.longitude),
-      });
-      fetch(`${PHOTON_REVERSE_URL}?${params}`, { signal: controller.signal })
-        .then((response) => {
-          if (!response.ok) throw new Error("No se pudo consultar el lugar.");
-          return response.json();
-        })
-        .then((result) => {
-          const feature = result.features?.[0];
-          const label = getPlaceLabel(feature?.properties);
+      reverseGeocodeCoordinates(destination, controller.signal)
+        .then((label) => {
+          const currentDestination = destinationRef.current;
+          if (
+            controller.signal.aborted ||
+            !currentDestination ||
+            `${currentDestination.latitude.toFixed(6)},${currentDestination.longitude.toFixed(6)}` !==
+              coordinateKey
+          ) {
+            return;
+          }
           if (label) {
             skipAddressSearchRef.current = label;
             actualizarDatoCliente("direccion", label);
@@ -417,7 +418,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
           }
         })
         .catch((error) => {
-          if (error.name === "AbortError") return;
+          if (controller.signal.aborted) return;
           console.error("No se pudo buscar la dirección del punto:", error);
           setAddressSearchError(
             "No se pudo obtener el nombre del lugar. Puedes escribir la dirección.",
@@ -726,11 +727,12 @@ const Checkout = ({ onVolver, onConfirmar }) => {
             paddingRight: datosCliente.direccion ? 190 : 126,
           }}
           placeholder={
-            isResolvingAddress
-              ? "Buscando dirección del punto..."
+            isLocating || isResolvingAddress
+              ? "Buscando dirección..."
               : "Ingresa el barrio"
           }
           value={datosCliente.direccion}
+          disabled={isLocating || isResolvingAddress}
           autoComplete="off"
           onFocus={() => {
             if (addressSuggestions.length) setShowAddressSuggestions(true);
@@ -758,6 +760,7 @@ const Checkout = ({ onVolver, onConfirmar }) => {
           <button
             type="button"
             style={{ ...clearButtonStyle, right: 116, padding: 8 }}
+            disabled={isLocating || isResolvingAddress}
             onClick={() => {
               setDeliveryDistanceMeters(null);
               setAddressSuggestions([]);
@@ -1350,8 +1353,13 @@ const Checkout = ({ onVolver, onConfirmar }) => {
                           aria-label="Buscar barrio"
                           aria-autocomplete="list"
                           aria-expanded={showAddressSuggestions}
-                          placeholder="Ingresa el barrio"
+                          placeholder={
+                            isLocating || isResolvingAddress
+                              ? "Buscando dirección..."
+                              : "Ingresa el barrio"
+                          }
                           value={datosCliente.direccion}
+                          disabled={isLocating || isResolvingAddress}
                           autoComplete="off"
                           onFocus={() => {
                             if (addressSuggestions.length) {

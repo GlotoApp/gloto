@@ -29,3 +29,6 @@ verify_jwt = false
 
 [functions.send-courier-push]
 verify_jwt = false
+
+[functions.reverse-geocode]
+verify_jwt = false

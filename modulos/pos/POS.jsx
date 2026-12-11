@@ -24,6 +24,7 @@ import {
   shareOrderInvoicePdf,
 } from "./OrderInvoicePdf";
 import { supabase } from "../../src/lib/supabaseClient";
+import { reverseGeocodeCoordinates } from "../../src/lib/reverseGeocode";
 import {
   searchPosOrderCustomers,
   isPosConsumerFinal,
@@ -145,7 +146,6 @@ const formatStockQuantity = (stock) =>
   );
 
 const DELIVERY_PLACE_SEARCH_URL = "https://photon.komoot.io/api/";
-const DELIVERY_PLACE_REVERSE_URL = "https://photon.komoot.io/reverse";
 const PRODUCT_RENDER_BATCH_SIZE = 40;
 const POS_ORDER_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -3797,28 +3797,16 @@ const POS = () => {
     const controller = new AbortController();
     const timeoutId = window.setTimeout(async () => {
       try {
-        const params = new URLSearchParams({
-          lat: String(deliveryDestination.latitude),
-          lon: String(deliveryDestination.longitude),
-        });
-        const response = await fetch(
-          `${DELIVERY_PLACE_REVERSE_URL}?${params.toString()}`,
-          { signal: controller.signal },
+        const label = await reverseGeocodeCoordinates(
+          deliveryDestination,
+          controller.signal,
         );
-        if (!response.ok) {
-          throw new Error(
-            `La búsqueda de la dirección respondió ${response.status}.`,
-          );
-        }
-
-        const result = await response.json();
-        const label = getDeliveryPlaceLabel(result.features?.[0]?.properties);
         if (label) {
           suppressDeliveryPlaceSearchRef.current = label;
           setAddress(label);
         }
       } catch (error) {
-        if (error.name !== "AbortError") {
+        if (!controller.signal.aborted) {
           console.warn(
             "No se pudo obtener la dirección de las coordenadas:",
             error,
