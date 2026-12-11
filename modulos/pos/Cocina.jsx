@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useCallback, useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import { motion, AnimatePresence, LayoutGroup } from "framer-motion";
 import {
   Clock,
@@ -308,6 +309,7 @@ export default function KitchenPanel() {
   );
   const [soundModalOpen, setSoundModalOpen] = useState(false);
   const [completedColumnVisible, setCompletedColumnVisible] = useState(false);
+  const completedColumnVisibleRef = useRef(false);
   const soundEnabledRef = useRef(false);
   const businessIdRef = useRef(null);
   const despachandoIds = useRef(new Set());
@@ -436,6 +438,8 @@ export default function KitchenPanel() {
       setLoadingOrders(false);
       return;
     }
+
+    setLoadingOrders(true);
 
     try {
       const { data: profile, error: profileError } = await supabase
@@ -1316,15 +1320,54 @@ export default function KitchenPanel() {
     );
   };
 
-  const toggleCompletedColumn = () => {
-    if (completedColumnVisible) {
-      setCompletedColumnVisible(false);
+  const setCompletedColumnVisibility = useCallback((visible) => {
+    completedColumnVisibleRef.current = visible;
+    setCompletedColumnVisible(visible);
+
+    if (!visible) {
       setActiveTab((current) => Math.min(current, 1));
     }
-    else {
-      setCompletedColumnVisible(true);
-    }
+  }, []);
+
+  const toggleCompletedColumn = () => {
+    setCompletedColumnVisibility(!completedColumnVisibleRef.current);
   };
+
+  useEffect(() => {
+    if (loadingOrders || soundModalOpen || !user?.id) return undefined;
+
+    const handleKitchenNavigation = (event) => {
+      if (
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        (event.target instanceof HTMLElement &&
+          (event.target.isContentEditable ||
+            event.target.closest("input, textarea, select, [role='textbox']")))
+      ) {
+        return;
+      }
+
+      if (!window.matchMedia("(min-width: 48rem)").matches) return;
+
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        setCompletedColumnVisibility(true);
+      } else if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        setCompletedColumnVisibility(false);
+      }
+    };
+
+    window.addEventListener("keydown", handleKitchenNavigation);
+    return () =>
+      window.removeEventListener("keydown", handleKitchenNavigation);
+  }, [
+    loadingOrders,
+    setCompletedColumnVisibility,
+    soundModalOpen,
+    user?.id,
+  ]);
 
   const desplazarFilaCompletados = (rowRef, direction) => {
     const row = rowRef.current;
@@ -1904,14 +1947,19 @@ export default function KitchenPanel() {
           </AnimatePresence>
         </LayoutGroup>
 
-        <div className="pointer-events-none fixed bottom-6 left-20 right-4 z-30 flex items-center justify-center gap-4 md:right-8 md:justify-end">
+      </main>
+
+      {!loadingOrders &&
+        user?.id &&
+        createPortal(
+        <div className="pointer-events-none fixed bottom-6 left-20 right-4 z-30 flex h-14 items-center justify-center gap-4 md:justify-end">
           {!completedColumnVisible && (
             <div className="pointer-events-auto flex items-center gap-4 rounded-4xl bg-[#111]/95 px-2 py-2 shadow-2xl backdrop-blur-lg md:hidden">
               {visibleColumnas.map((col, idx) => (
                 <button
                   key={col.id}
                   onClick={() => setActiveTab(idx)}
-                  className={`relative p-2.5 rounded-3xl transition-all duration-200 ${
+                  className={`relative p-2.5 rounded-3xl transition-all duration-200 before:absolute before:-inset-2 before:content-[''] ${
                     activeTab === idx
                       ? "bg-primary-container/20 text-primary-container"
                       : "text-slate-600 hover:text-slate-400"
@@ -1930,7 +1978,7 @@ export default function KitchenPanel() {
               ))}
             </div>
           )}
-          <div className="pointer-events-auto absolute right-0 flex items-center gap-4 rounded-4xl bg-[#111]/95 px-2 py-2 shadow-2xl backdrop-blur-lg md:static">
+          <div className="pointer-events-auto absolute right-0 flex items-center gap-4 rounded-4xl bg-[#111]/95 px-2 py-2 shadow-2xl backdrop-blur-lg">
             <button
               type="button"
               onClick={toggleCompletedColumn}
@@ -1940,12 +1988,12 @@ export default function KitchenPanel() {
                   ? "Volver a Cocina"
                   : `Ver pedidos completados (${cantidadPorEstado("listo")})`
               }
-              className="relative flex items-center gap-2 rounded-3xl p-2.5 text-slate-400 transition-all duration-200 hover:bg-white/[0.06] hover:text-white"
+              className="relative rounded-3xl p-2.5 text-slate-600 transition-all duration-200 before:absolute before:-inset-2 before:content-[''] hover:text-slate-400"
             >
               {completedColumnVisible ? (
-                <ArrowLeft size={20} strokeWidth={2.5} />
+                <ArrowLeft size={20} strokeWidth={1.8} />
               ) : (
-                <CheckCircle2 size={20} strokeWidth={2.5} />
+                <CheckCircle2 size={20} strokeWidth={1.8} />
               )}
               {cantidadPorEstado("listo") > 0 && (
                 <span className="absolute -right-1 -top-1 min-w-5 h-5 rounded-full bg-red-600 px-1 text-center text-[10px] font-black leading-5 text-white shadow-lg shadow-red-950/50">
@@ -1954,8 +2002,9 @@ export default function KitchenPanel() {
               )}
             </button>
           </div>
-        </div>
-      </main>
+        </div>,
+        document.body,
+      )}
 
       {/* Gradiente de transición opcional */}
       <div className="fixed left-20 right-0 bottom-0 h-32 bg-gradient-to-t from-background/80 to-transparent pointer-events-none md:hidden z-10"></div>
