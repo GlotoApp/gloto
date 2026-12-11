@@ -30,8 +30,6 @@ const fmt = (n) =>
     minimumFractionDigits: 0,
   }).format(n);
 
-const PHOTON_URL = "https://photon.komoot.io/api/";
-
 const getDistanceKm = (first, second) => {
   const toRadians = (degrees) => (degrees * Math.PI) / 180;
   const latitudeDelta = toRadians(second.latitude - first.latitude);
@@ -458,12 +456,12 @@ const Checkout = ({ onVolver, onConfirmar }) => {
       setIsSearchingAddress(true);
       setShowAddressSuggestions(true);
       const searchCenter = addressSearchCenterRef.current || origin;
-      const params = new URLSearchParams({ q: query, limit: "30" });
+      const params = new URLSearchParams({ q: query, limit: "10" });
       if (searchCenter) {
         params.set("lat", String(searchCenter.latitude));
         params.set("lon", String(searchCenter.longitude));
       }
-      fetch(`${PHOTON_URL}?${params}`, { signal: controller.signal })
+      fetch(`/api/address-search?${params}`, { signal: controller.signal })
         .then((response) => {
           if (!response.ok) throw new Error("No se pudo buscar el lugar.");
           return response.json();

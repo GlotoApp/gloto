@@ -145,7 +145,6 @@ const formatStockQuantity = (stock) =>
     Number(stock) || 0,
   );
 
-const DELIVERY_PLACE_SEARCH_URL = "https://photon.komoot.io/api/";
 const PRODUCT_RENDER_BATCH_SIZE = 40;
 const POS_ORDER_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -3689,7 +3688,7 @@ const POS = () => {
         }
 
         const response = await fetch(
-          `${DELIVERY_PLACE_SEARCH_URL}?${params}`,
+          `/api/address-search?${params}`,
           { signal: controller.signal },
         );
         if (!response.ok) {

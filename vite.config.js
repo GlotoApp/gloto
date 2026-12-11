@@ -1,5 +1,6 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import addressSearchHandler from "./api/address-search.js";
 import manifestHandler from "./api/manifest.js";
 
 const appManifestPlugin = {
@@ -24,6 +25,28 @@ const appManifestPlugin = {
         { query: { start_url: requestUrl.searchParams.get("start_url") } },
         mockResponse,
       );
+    });
+
+    server.middlewares.use("/api/address-search", (req, res, next) => {
+      const requestUrl = new URL(req.url || "/", "http://localhost");
+      const mockResponse = {
+        setHeader: (...args) => res.setHeader(...args),
+        status(statusCode) {
+          res.statusCode = statusCode;
+          return this;
+        },
+        json(body) {
+          res.end(JSON.stringify(body));
+        },
+      };
+
+      addressSearchHandler(
+        {
+          method: req.method,
+          query: Object.fromEntries(requestUrl.searchParams.entries()),
+        },
+        mockResponse,
+      ).catch(next);
     });
   },
 };
