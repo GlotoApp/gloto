@@ -295,7 +295,7 @@ export const CartProvider = ({ children }) => {
         .filter((producto) => producto.productoBaseId)
         .map((linea) => {
           const productoBase = productosBase.get(linea.productoBaseId);
-          if (!productoBase) return linea;
+          if (!productoBase) return { ...linea, isAvailable: false };
 
           const flattenGroups = (groups) =>
             (groups || []).flatMap((group) =>

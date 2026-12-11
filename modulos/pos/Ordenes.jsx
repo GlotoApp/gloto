@@ -1611,7 +1611,7 @@ const Ordenes = () => {
             .from("orders")
             .select("*, order_items(*)")
             .eq("business_id", profile.business_id)
-            .eq("is_reservation", false)
+            .or("is_reservation.eq.false,is_reservation.is.null")
             .order("created_at", { ascending: false })
             .range(0, 29),
           supabase
@@ -1701,6 +1701,18 @@ const Ordenes = () => {
       .on(
         "postgres_changes",
         {
+          event: "INSERT",
+          schema: "public",
+          table: "orders",
+          filter: `business_id=eq.${ordersBusinessId}`,
+        },
+        () => {
+          loadBusinessOrders();
+        },
+      )
+      .on(
+        "postgres_changes",
+        {
           event: "UPDATE",
           schema: "public",
           table: "orders",
@@ -1762,7 +1774,7 @@ const Ordenes = () => {
       .from("orders")
       .select("*, order_items(*)")
       .eq("business_id", businessIdRef.current)
-      .eq("is_reservation", false)
+      .or("is_reservation.eq.false,is_reservation.is.null")
       .order("created_at", { ascending: false })
       .range(from, from + 29);
 

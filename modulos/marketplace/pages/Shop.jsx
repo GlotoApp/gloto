@@ -356,7 +356,7 @@ const Shop = () => {
     setDeliverySettings,
     businessWhatsapp,
     setBusinessWhatsapp,
-    vaciar,
+    vaciarTodo,
     crearPedido,
     finalizarPedido,
   } = useCart();
@@ -1073,8 +1073,11 @@ const Shop = () => {
   }, [slug, tiendaSlug]);
 
   const confirmarCambioTienda = () => {
-    vaciar();
-    setProductos([]);
+    vaciarTodo();
+    setProductos(productos);
+    setBusinessId(shopBusinessId);
+    setNombreTienda(tiendaData.nombre);
+    setLogoTienda(tiendaData.logo);
     setTiendaSlug(slug);
     setTiendaAnteriorModal("");
     setTiendaActualModal("");

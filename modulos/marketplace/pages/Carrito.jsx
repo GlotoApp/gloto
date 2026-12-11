@@ -486,7 +486,7 @@ const Carrito = ({ onIrAPagar, tiendaAbierta = true }) => {
                           margin: "4px 0 0",
                         }}
                       >
-                        Agotado mientras estaba en tu carrito
+                        Ya no está disponible en esta tienda. Elimínalo para continuar.
                       </p>
                     )}
                   </div>

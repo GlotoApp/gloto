@@ -486,23 +486,38 @@ export default function KitchenPanel() {
         phone: businessInfo?.whatsapp_phone || "",
       });
 
-      const { data, error } = await supabase
-        .from("orders")
-        .select(
-          "*, order_items(*, order_batches(id, sequence_number, created_at))",
-        )
-        .eq("business_id", profile.business_id)
-        .eq("is_reservation", false)
-        .in("status", [
-          "pending",
-          "confirmed",
-          "preparing",
-          "complete",
-          "dispatched",
-        ])
-        .order("created_at", { ascending: true });
+      const orderSelection =
+        "*, order_items(*, order_batches(id, sequence_number, created_at))";
+      const [activeOrdersResult, dispatchedDeliveriesResult] =
+        await Promise.all([
+          supabase
+            .from("orders")
+            .select(orderSelection)
+            .eq("business_id", profile.business_id)
+            .or("is_reservation.eq.false,is_reservation.is.null")
+            .is("kitchen_expired_at", null)
+            .in("status", ["pending", "confirmed", "preparing", "complete"])
+            .order("created_at", { ascending: true }),
+          supabase
+            .from("orders")
+            .select(orderSelection)
+            .eq("business_id", profile.business_id)
+            .or("is_reservation.eq.false,is_reservation.is.null")
+            .is("kitchen_expired_at", null)
+            .eq("status", "dispatched")
+            .eq("order_type", "delivery")
+            .in("delivery_status", ["available", "assigned"])
+            .order("created_at", { ascending: true }),
+        ]);
 
-      if (error) throw error;
+      if (activeOrdersResult.error) throw activeOrdersResult.error;
+      if (dispatchedDeliveriesResult.error) {
+        throw dispatchedDeliveriesResult.error;
+      }
+      const data = [
+        ...(activeOrdersResult.data || []),
+        ...(dispatchedDeliveriesResult.data || []),
+      ];
       if (loadVersion !== ordenesLoadVersionRef.current) return;
       const kitchenOrders = (data || []).filter((order) => {
         if (order.kitchen_expired_at) return false;
